@@ -4,7 +4,7 @@
 
 ![Blender 里的小房子体素化后的等距预览](docs/images/house.png)
 
-> 状态：在 **Blender 5.2.2 LTS** 实机验收通过（57 项），`pytest` **225 项**全绿，导出结果在 **MC 26.3 + Fabric + Litematica 0.29.1** 游戏内 Load 成功。
+> 状态：在 **Blender 5.3.0** 实机验收通过，，`pytest` **225 项**全绿，导出结果在 **MC 26.3 + Fabric + Litematica 0.29.1** 游戏内 Load 成功。
 
 ## 功能一览
 
@@ -33,7 +33,7 @@
 
 | 项 | 要求 |
 |---|---|
-| Blender | **5.2.2 LTS 或更高**（`blender_manifest.toml` 里 `blender_version_min = 5.0.0`，低于 5.0 装不上） |
+| Blender | **5.0 或更高**（`blender_manifest.toml` 里 `blender_version_min = 5.0.0`，低于 5.0 装不上）；5.3.0 实测通过 |
 | Python | 不用自己装，Blender 自带；核心算法只依赖 numpy（Blender 内置） |
 | 客户端 jar | 可选，但**强烈建议**：有它才有真实 300 色配色；没有会退到内置 96 色，颜色明显偏 |
 | 游戏侧 | Minecraft + [Litematica](https://modrinth.com/mod/litematica)（Load `.litematic` 用）；推荐 MC 26.3 + **Litematica 0.29.1 或更高** |
@@ -42,7 +42,7 @@
 
 | 组件 | 版本 | 验证到什么程度 |
 |---|---|---|
-| **Blender** | **5.2.2 LTS 或更高** | 面板操作与 `tools/blender_m1.py` 真机 57 项均在 5.2.2 LTS 上完成；更高版本可正常安装 |
+| **Blender** | **5.0 或更高** | 面板操作与 `tools/blender_m1.py` 真机验收在 5.2.x 和 5.3.0 上都跑通过 |
 | **Minecraft** | **26.3**（须与客户端 jar 对应） | 导出的 `.litematic` 在游戏内 Load 成功，形状 / 空心 / 开口 / 分层均已核对 |
 | **模组加载器** | **Fabric 0.20.1 或更高** | 仅影响 Litematica 的安装，与导出文件无关；Forge / NeoForge 同样适用 |
 | **Litematica** | **0.29.1 或更高** | 读取上限为 `SCHEMATIC_VERSION = 7`，更高版本均向后兼容；低于 0.29 无法读取 |
@@ -86,6 +86,45 @@ blender.exe --command extension install-file -r user_default -e dist/mc_voxel_ex
 - **更新**：重新 Install from Disk 同一个包会直接覆盖（Blender 输出 `Reinstalled "mc_voxel_export"`）
 - **卸载**：Add-ons 列表里取消勾选，或右上角 `▾` → Uninstall
 - 色板缓存在扩展的用户目录，卸载不会删；想强制重建就删掉 `block_colors.json`，或换一个 jar
+
+## 给 AI / 脚本用（不用打开 Blender）
+
+整套流程都有命令行入口，不依赖任何界面操作。适合让 AI 直接接手、也适合批量处理。
+
+```bash
+# 1. 装（自动找 Blender、打包、安装、自检）
+python tools/install.py
+
+# 2. 自检（扩展装没装、jar 找到没、色板多少种）
+blender -b --python tools/cli_export.py -- --check
+
+# 3. 导出：任意模型 → .litematic
+blender -b --python tools/cli_export.py -- --input avocado.glb --cells 64
+
+# 带预览图和 JSON 结果
+blender -b --python tools/cli_export.py -- --input house.blend --cells 120 \
+    --preview house.png --json result.json
+```
+
+支持 `.blend` / `.glb` / `.gltf` / `.obj` / `.fbx` / `.stl` / `.ply`。
+贴图模型会自动按 UV 烘焙到顶点色，不用手动处理。
+
+结果一律是 JSON：
+
+```json
+{
+  "ok": true,
+  "grid": [60, 44, 38], "blocks": 8596, "kinds": 14, "parts": 1,
+  "outputs": [{"path": "…/a.litematic", "blocks": 8596, "bytes": 558733}],
+  "palette": {"source": "jar", "total": 345, "candidates": 369},
+  "warnings": []
+}
+```
+
+失败时 `ok: false` 且退出码非 0。
+
+**完整的参数表、错误处理、改代码注意事项在 [AGENTS.md](AGENTS.md)** —— 那份是写给 AI 的，
+人类看这份 README 就够。
 
 ## 快速上手
 
@@ -613,7 +652,7 @@ tools/
 
 - `pytest` 225 项全绿（含 9 项 golden 回归、13 项资源包解析、10 项重力规则、8 项禁用方块、33 项限高与倍率换算、9 项白名单框增删与 jar 自动查找、11 项纹理感知匹配、11 项分块导出、3 项噪声、1 项方块种类上限、11 项黑名单/工作方块/会变形）
 - `tools/verify.py` 19 项端到端
-- Blender 5.2.2 真机 57 项（`tools/blender_m1.py`：含禁用/白名单生效且不留空洞、预设、单位换算、限高拦截、倍率反算、等距预览图、平滑两开关、搜索添加/清空/回读明细、jar 自动查找）
+- Blender 5.3.0 真机验收（`tools/blender_m1.py`：含禁用/白名单生效且不留空洞、预设、单位换算、限高拦截、倍率反算、等距预览图、平滑两开关、搜索添加/清空/回读明细、jar 自动查找）
 - 真样本双向对拍：读得进去，重编码逐位相同
 - **游戏内实装已确认**（MC 26.3 + Fabric + Litematica 0.29.1）：16×16×16 空心盒装进 `.minecraft/schematics/`，游戏里 Load 出来形状、空心、开口位置、三色分层都对
 - 真实模型跑通：Suzanne 猴头 55×40×35 / 7509 方块 / 16 种方块，用 26.3 客户端 jar 的真实色板配色（`tools/blender_suzanne.py`）
