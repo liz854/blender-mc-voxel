@@ -48,7 +48,11 @@ FALLBACK_DATA_VERSION = 5023
 def split_regions(size: Tuple[int, int, int], region_size: int) -> List[Tuple[int, int, int, int, int, int]]:
     """递归沿最长轴切块，返回 [(ox, oy, oz, sx, sy, sz), ...]。"""
     out: List[Tuple[int, int, int, int, int, int]] = []
-    region_size = max(1, int(region_size))
+    region_size = int(region_size)
+    if region_size < 0:
+        raise ValueError("region_size 不能为负数")
+    if region_size == 0:
+        return [(0, 0, 0, *size)]
 
     def rec(ox, oy, oz, sx, sy, sz):
         dims = (sx, sy, sz)

@@ -30,16 +30,25 @@ def plan_parts(size, max_voxels: int = DEFAULT_PART_VOXELS) -> tuple:
 
     优先切最长轴：最长轴切下去每段体积下降最快，段数最少。
     """
-    sx, sy, sz = (int(v) for v in size)
-    total = sx * sy * sz
+    dims = tuple(int(v) for v in size)
+    if len(dims) != 3 or min(dims) <= 0:
+        raise ValueError(f"size 必须是三个正整数，收到 {dims}")
+    max_voxels = int(max_voxels)
+    if max_voxels <= 0:
+        raise ValueError(f"max_voxels 必须为正数，收到 {max_voxels}")
+    total = int(np.prod(dims, dtype=np.int64))
     if total <= max_voxels:
         return 0, 1
 
-    axis = int(np.argmax([sx, sy, sz]))
-    length = (sx, sy, sz)[axis]
-    # 每段沿该轴的格数上限：其余两轴不变时，单段体积 = 该轴格数 × 其余两轴
-    other = total // max(length, 1)
-    per_part = max(1, max_voxels // max(other, 1))
+    axis = int(np.argmax(dims))
+    length = dims[axis]
+    other = int(np.prod([dims[i] for i in range(3) if i != axis], dtype=np.int64))
+    per_part = max_voxels // other
+    if per_part < 1:
+        raise ValueError(
+            f"切分轴横截面已有 {other:,} 格，超过单段上限 {max_voxels:,} 格；"
+            "沿单轴切分无法满足上限"
+        )
     parts = int(np.ceil(length / per_part))
     return axis, max(2, parts)
 
@@ -48,16 +57,18 @@ def part_ranges(length: int, parts: int) -> list:
     """把 [0, length) 均分成 parts 段，返回 [(start, stop), …]（左闭右开）。"""
     length = int(length)
     parts = max(1, int(parts))
+    if length <= 0:
+        raise ValueError(f"length 必须为正数，收到 {length}")
+    if parts > length:
+        raise ValueError(f"parts={parts} 不能大于 length={length}")
     if parts == 1:
         return [(0, length)]
-    # 均分，最后一段吃掉余数
-    step = length // parts
+    base, extra = divmod(length, parts)
     out = []
     start = 0
     for i in range(parts):
-        stop = length if i == parts - 1 else start + step
-        if stop > start:
-            out.append((start, stop))
+        stop = start + base + (1 if i < extra else 0)
+        out.append((start, stop))
         start = stop
     return out
 

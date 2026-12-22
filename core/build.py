@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from .fill import fill_interior, fill_interior_2d, flood_colors, neighborhood_std
-from .gravity import enforce_gravity_support
+from .gravity import enforce_gravity_support, is_gravity_block
 from .ir import BlockState, VoxelModel
 from .palette import TEXTURE_BIN_CENTERS, texture_bin
 from .voxelize import voxelize_surface
@@ -72,13 +72,11 @@ def _apply_seal(mask, axis, seal_lo: bool, seal_hi: bool):
     （沿 axis 是否有任何体素）上补，不会凭空填满整面。
     """
     out = np.array(mask, dtype=bool, copy=True)
-    # 截面投影 = 该截面上模型占用的区域。注意侧墙的投影是个"方框"，
-    # 中间是空的——直接用方框封盖，内腔照样能从中间漏出去。所以要把
-    # 投影里的孔洞填实（二维内部填充）。
-    proj = fill_interior_2d(mask.any(axis=axis))
     for flag, idx in ((seal_lo, 0), (seal_hi, -1)):
         if not flag:
             continue
+        # 只根据真正的边界截面封盖；整段投影会把其他位置的形状扩张到切面。
+        proj = fill_interior_2d(np.take(mask, idx, axis=axis))
         sl = [slice(None)] * 3
         sl[axis] = idx
         out[tuple(sl)] |= proj
@@ -103,39 +101,58 @@ def _compact_palette(model, out):
     return lut[out]
 
 
-def _limit_kinds(model, palette, per_color, inverse, names_of, state_index, max_kinds):
-    """方块种类超限时，把用得最少的几种并到颜色最接近的保留方块上。
+def _limit_model_kinds(model, palette, max_kinds, protect_gravity):
+    """把最终使用的方块种类压到上限，并避免折回悬空重力方块。"""
+    if max_kinds <= 0:
+        return
 
-    Litematica 给每种 BlockState 单独建模型缓存（日志里的
-    "BlockModelCacheSchematic: refreshing model cache"），种类越多加载越慢。
-    一个灰头盔选出 69 种灰阶方块毫无意义——压到 20 多种视觉上几乎看不出，
-    加载时间能差好几倍。
+    used, counts = np.unique(model.blocks, return_counts=True)
+    air = next((i for i, state in enumerate(model.palette) if state.is_air), None)
+    active = [int(i) for i in used if int(i) != air]
+    if len(active) <= max_kinds:
+        return
 
-    按体素数量排序保留，不是按唯一色数量：大面积的颜色才是主角。
-    """
-    idxs = np.array([state_index[n] for n in state_index], dtype=np.int64)
-    names = list(state_index.keys())
-    weights = np.bincount(inverse, minlength=len(per_color))
-    state_cnt = np.zeros(len(model.palette), dtype=np.int64)
-    np.add.at(state_cnt, per_color, weights)
+    def rank(indices):
+        return sorted(indices, key=lambda i: (-int(counts[np.searchsorted(used, i)]), i))
 
-    order = np.argsort(-state_cnt[idxs], kind="stable")
-    keep_names = [names[i] for i in order[:max_kinds]]
-    drop_names = [names[i] for i in order[max_kinds:]]
+    non_gravity = [i for i in active if not is_gravity_block(model.palette[i].name)]
+    if protect_gravity and non_gravity:
+        kept_non_gravity = rank(non_gravity)[:max_kinds]
+        remaining = max_kinds - len(kept_non_gravity)
+        kept_gravity = rank([i for i in active if i not in non_gravity])[:remaining]
+        keep = kept_non_gravity + kept_gravity
+        targets = kept_non_gravity
+    else:
+        keep = rank(active)[:max_kinds]
+        targets = keep
 
-    lab_of = {n: palette.labs[i] for i, n in enumerate(palette.names)}
-    keep_labs = np.array([lab_of[n] for n in keep_names])
+    keep_labs = []
+    for i in targets:
+        name = model.palette[i].name
+        try:
+            keep_labs.append(palette.labs[palette.names.index(name)])
+        except ValueError:
+            keep_labs.append(None)
+
     remap = np.arange(len(model.palette), dtype=np.int64)
-    for name in drop_names:
-        lab = lab_of[name]
-        j = int(np.argmin(np.linalg.norm(keep_labs - lab, axis=1)))
-        remap[state_index[name]] = state_index[keep_names[j]]
+    for i in active:
+        if i in keep:
+            continue
+        name = model.palette[i].name
+        try:
+            lab = palette.labs[palette.names.index(name)]
+        except ValueError:
+            remap[i] = targets[0]
+            continue
+        comparable = [j for j, value in enumerate(keep_labs) if value is not None]
+        if comparable:
+            distances = [np.linalg.norm(keep_labs[j] - lab) for j in comparable]
+            target = targets[comparable[int(np.argmin(distances))]]
+        else:
+            target = targets[0]
+        remap[i] = target
 
-    print(
-        f"[mc_voxel] 方块种类 {len(state_index)} 超过上限 {max_kinds}，"
-        f"并把 {len(drop_names)} 种归到最近的保留方块"
-    )
-    return remap[per_color]
+    model.blocks = _compact_palette(model, remap[model.blocks])
 
 
 def build_voxel_model(
@@ -248,7 +265,7 @@ def build_voxel_model(
     else:
         matched = palette.nearest_batch(uniq_rgb, exact=True)
 
-    if noise > 0 and len(uniq_keys) and hasattr(palette, "nearest_topk"):
+    if noise > 0 and len(uniq_keys) and len(palette.names) > 1 and hasattr(palette, "nearest_topk"):
         # 噪声：同色区域里按比例换成绩次优的方块，打散大面墙的单调感。
         # 用体素坐标哈希而不是随机数，保证同一模型每次导出一致。
         top = palette.nearest_topk(uniq_rgb, stds=bin_centers, k=2)
@@ -266,8 +283,6 @@ def build_voxel_model(
         out = state_of[inv_block]
     else:
         # 每个唯一色一个调色板下标，再靠 inverse 一次散射到全部体素。
-        # 老写法逐体素做 Python 循环（400 万方块 = 400 万次字典查找 + tuple
-        # 构造，实测 1.5-3 秒），是整条流水线里最大的一笔白开销。
         state_index = {}
         per_color = np.empty(len(uniq_keys), dtype=np.int64)
         for i, name in enumerate(matched):
@@ -276,15 +291,7 @@ def build_voxel_model(
                 idx = model.add_state(BlockState(name))
                 state_index[name] = idx
             per_color[i] = idx
-
-        if max_kinds and max_kinds > 0 and len(state_index) > max_kinds:
-            per_color = _limit_kinds(
-                model, palette, per_color, inverse,
-                names_of=matched, state_index=state_index, max_kinds=int(max_kinds),
-            )
         out = per_color[inverse]
-        if max_kinds and max_kinds > 0 and len(state_index) > max_kinds:
-            out = _compact_palette(model, out)
 
     model.blocks[hit] = out
 
@@ -301,6 +308,8 @@ def build_voxel_model(
         )
         if n and progress:
             progress(f"{n} 个悬空重力方块已替换")
+
+    _limit_model_kinds(model, palette, int(max_kinds), protect_gravity=no_floating_gravity)
 
     # 每个方块的平均色：mesh_export / 预览图都靠这张表上色。
     # 以前这里不设，model_to_mesh 就一路退回 (200,200,200) 灰，渲染出来全灰。

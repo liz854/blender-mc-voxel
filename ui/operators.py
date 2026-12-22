@@ -373,6 +373,7 @@ def _build_segments(st, origin, size, axis, parts, context):
                 seal_hi=i < len(segments) - 1,
                 noise=st["noise"],
                 max_kinds=st["max_kinds"],
+                max_voxels=core_tiles.DEFAULT_PART_VOXELS,
                 progress=prog,
             )
             if model.total_blocks > props.max_blocks:

@@ -197,37 +197,36 @@ def voxelize_surface(verts, tris, size, origin=None, block_size=1.0, colors=None
         ex, ey, ez = (int(v) for v in extent[tidx[0]])
         cells = ex * ey * ez
 
-        # 同组三角形共用的体素偏移表
-        dx, dy, dz = np.meshgrid(
-            np.arange(ex), np.arange(ey), np.arange(ez), indexing="ij"
-        )
-        off = np.stack([dx.reshape(-1), dy.reshape(-1), dz.reshape(-1)], axis=1)
-        off_i = off.astype(np.int64)
-        off = off.astype(np.float64)
-
-        # 一次丢多少三角形进去：控制 (T, V) 张量的大小
-        per_batch = max(1, _BATCH_CELLS // max(cells, 1))
+        # 按三角形数和偏移范围双重分批，单批候选对不超过 _BATCH_CELLS。
+        per_batch = max(1, _BATCH_CELLS // min(cells, _BATCH_CELLS))
         for start in range(0, len(tidx), per_batch):
             batch = tidx[start : start + per_batch]
-            base = origin + (lo[batch].astype(np.float64) + 0.5) * block  # (T,3)
-            centers = base[:, None, :] + off[None, :, :] * block  # (T,V,3)
-            local = P[batch][:, None, :, :] - centers[:, :, None, :]  # (T,V,3,3)
+            off_batch = max(1, _BATCH_CELLS // len(batch))
+            base = origin + (lo[batch].astype(np.float64) + 0.5) * block
+            for off_start in range(0, cells, off_batch):
+                linear = np.arange(off_start, min(cells, off_start + off_batch), dtype=np.int64)
+                off_i = np.stack(
+                    [linear // (ey * ez), (linear // ez) % ey, linear % ez], axis=1
+                )
+                off = off_i.astype(np.float64)
+                centers = base[:, None, :] + off[None, :, :] * block
+                local = P[batch][:, None, :, :] - centers[:, :, None, :]
 
-            separated = _separated_all(local, radius_base)
-            hit = ~separated
-            if not hit.any():
-                continue
+                separated = _separated_all(local, radius_base)
+                hit = ~separated
+                if not hit.any():
+                    continue
 
-            bi, vi = np.nonzero(hit)
-            vx = lo[batch[bi], 0] + off_i[vi, 0]
-            vy = lo[batch[bi], 1] + off_i[vi, 1]
-            vz = lo[batch[bi], 2] + off_i[vi, 2]
+                bi, vi = np.nonzero(hit)
+                vx = lo[batch[bi], 0] + off_i[vi, 0]
+                vy = lo[batch[bi], 1] + off_i[vi, 1]
+                vz = lo[batch[bi], 2] + off_i[vi, 2]
 
-            mask[vx, vy, vz] = True
-            if want_color:
-                tri_color = C[T[batch[bi]]].mean(axis=1)  # (H,3)
-                np.add.at(acc, (vx, vy, vz), tri_color)
-                np.add.at(cnt, (vx, vy, vz), 1.0)
+                mask[vx, vy, vz] = True
+                if want_color:
+                    tri_color = C[T[batch[bi]]].mean(axis=1)
+                    np.add.at(acc, (vx, vy, vz), tri_color)
+                    np.add.at(cnt, (vx, vy, vz), 1.0)
 
     if want_color:
         rgb = np.full(size + (3,), np.nan)

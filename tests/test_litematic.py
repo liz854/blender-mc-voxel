@@ -67,6 +67,18 @@ def test_file_roundtrip(tmp_path):
     assert {s.name for s in back.palette} >= {"minecraft:stone"}
 
 
+def test_region_size_zero_keeps_single_region():
+    tree = build_litematic_tree(stone_cube(4), mc_data_version=DV, region_size=0)
+    assert tree["Metadata"]["RegionCount"] == 1
+    assert tree["Metadata"]["TotalVolume"] == 64
+    assert tree["Metadata"]["TotalBlocks"] == 64
+
+
+def test_negative_region_size_is_rejected():
+    with pytest.raises(ValueError, match="region_size"):
+        split_regions((2, 2, 2), -1)
+
+
 def test_multiple_regions():
     tree = build_litematic_tree(stone_cube(2), mc_data_version=DV, region_size=1)
     assert tree["Metadata"]["RegionCount"] == 8

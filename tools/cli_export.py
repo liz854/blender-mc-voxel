@@ -43,6 +43,7 @@ def _import_core():
     """延迟导入扩展模块。扩展没装时给出可读的报错，而不是 ImportError 栈。"""
     try:
         from bl_ext.user_default.mc_voxel_export.core import build as core_build
+        from bl_ext.user_default.mc_voxel_export.core import limits
         from bl_ext.user_default.mc_voxel_export.core import litematic as core_litematic
         from bl_ext.user_default.mc_voxel_export.core import mcver
         from bl_ext.user_default.mc_voxel_export.core import mesh_data
@@ -64,6 +65,7 @@ def _import_core():
     return {
         "build": core_build,
         "litematic": core_litematic,
+        "limits": limits,
         "mcver": mcver,
         "mesh_data": mesh_data,
         "tiles": core_tiles,
@@ -400,6 +402,9 @@ def export(mods, args):
     if not os.path.exists(src):
         raise FileNotFoundError(f"输入文件不存在：{src}")
 
+    if args.region_size < 0:
+        raise ValueError("--region-size 不能为负数")
+
     out = args.out or os.path.splitext(src)[0] + ".litematic"
     out = os.path.abspath(out)
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
@@ -445,6 +450,14 @@ def export(mods, args):
             "加 --max-voxels 或去掉 --no-split"
         )
 
+    height = mods["limits"].check_height(
+        size[1], dimension=args.dimension, jar_path=jar, block_size=block_size
+    )
+    if height.level == "error":
+        raise RuntimeError(height.message)
+    if height.level == "warn":
+        warnings.append(height.message)
+
     outputs = []
     total_blocks = 0
     kinds = set()
@@ -484,6 +497,7 @@ def export(mods, args):
                 seal_axis=axis, seal_lo=i > 0, seal_hi=i < len(segments) - 1,
                 noise=max(0, min(100, args.noise)),
                 max_kinds=max(0, args.max_kinds),
+                max_voxels=int(args.max_voxels),
             )
             total_blocks += model.total_blocks
             emit(stem + core_tiles.part_suffix(axis, i, parts) + (ext or ""), model)
@@ -495,6 +509,7 @@ def export(mods, args):
             no_floating_gravity=True,
             noise=max(0, min(100, args.noise)),
             max_kinds=max(0, args.max_kinds),
+            max_voxels=int(args.max_voxels),
         )
         total_blocks = model.total_blocks
         emit(out, model)
@@ -513,9 +528,6 @@ def export(mods, args):
         except Exception as exc:
             warnings.append(f"预览图失败：{exc}")
             preview = None
-
-    if len(span) and max(size) > 384:
-        warnings.append(f"模型高 {size[1]} 格，超过主世界 384 格限高，Litematica 会缺块")
 
     return {
         "ok": True,

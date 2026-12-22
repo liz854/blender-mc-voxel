@@ -18,6 +18,18 @@ def test_plan_parts_splits_longest_axis():
     assert 200 * 200 * (400 / parts) <= 4_000_000 * 1.01
 
 
+def test_plan_parts_rejects_cross_section_over_limit():
+    with pytest.raises(ValueError, match="横截面"):
+        tiles.plan_parts((100, 10, 10), max_voxels=50)
+
+
+def test_plan_parts_actual_segments_respect_limit():
+    size = (10, 10, 10)
+    axis, parts = tiles.plan_parts(size, max_voxels=260)
+    segments = tiles.plan_segments(size, np.zeros(3), 1.0, axis, parts)
+    assert all(np.prod(seg_size) <= 260 for _, seg_size, _, _ in segments)
+
+
 def test_plan_parts_prefers_longest_axis():
     axis, parts = tiles.plan_parts((600, 100, 100), max_voxels=1_000_000)
     assert axis == 0
@@ -30,6 +42,9 @@ def test_plan_parts_never_returns_one_part_when_over_limit():
 
 
 def test_part_ranges_covers_all_without_gaps():
+    rs = tiles.part_ranges(10, 4)
+    assert [b - a for a, b in rs] == [3, 3, 2, 2]
+    assert max(b - a for a, b in rs) - min(b - a for a, b in rs) <= 1
     for length, parts in ((16, 3), (10, 4), (7, 7), (1, 1), (100, 6)):
         rs = tiles.part_ranges(length, parts)
         assert rs[0][0] == 0, rs
