@@ -371,6 +371,13 @@ def do_check(mods):
     else:
         checks["palette"] = {"ok": False, "note": "没有客户端 jar，只能用内置 96 色"}
 
+    try:
+        from bl_ext.user_default.mc_voxel_export.core import _native
+
+        checks["native_accel"] = _native.info()
+    except Exception as exc:
+        checks["native_accel"] = {"ok": True, "native_enabled": False, "status": f"error:{exc}"}
+
     info["data_version"] = resolve_data_version(mods, jar, 0)
     return info
 

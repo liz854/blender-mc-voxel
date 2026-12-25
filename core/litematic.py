@@ -130,16 +130,14 @@ def build_litematic_tree(
 
         # 区域自己的 palette：用到的全局下标 -> 局部下标
         used = np.unique(local_idx)
-        remap = {int(g): new for new, g in enumerate(used)}
         local_palette = [m.palette[int(g)] for g in used]
-        # 索引 0 必须是 air：如果没有空气，插一个到 0 位
+        lut = np.zeros(len(m.palette), dtype=np.int64)
+        lut[used] = np.arange(len(used), dtype=np.int64)
+        # 索引 0 必须是 air：如果没有空气，插一个到 0 位，所有映射同步 +1
         if not local_palette[0].is_air:
             local_palette.insert(0, BlockState(AIR))
-            remap = {g: new + 1 for g, new in remap.items()}
-
-        local_flat = np.zeros_like(local_idx)
-        for g, new in remap.items():
-            local_flat[local_idx == g] = new
+            lut[used] += 1
+        local_flat = lut[local_idx]
 
         bits = bits_for(len(local_palette))
         longs = pack_bits(local_flat, bits)

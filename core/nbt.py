@@ -287,13 +287,15 @@ def _write_payload(out: bytearray, value, tid: int) -> None:
             _write_payload(out, child, cid)
         out += struct.pack(">b", TAG_END)
     elif tid == TAG_INT_ARRAY:
-        out += struct.pack(">i", len(value))
-        for v in value:
-            out += struct.pack(">i", int(v))
+        import numpy as np
+
+        arr = np.asarray(value, dtype=np.int32).astype(">i4", copy=False)
+        out += struct.pack(">i", arr.size) + arr.tobytes()
     elif tid == TAG_LONG_ARRAY:
-        out += struct.pack(">i", len(value))
-        for v in value:
-            out += struct.pack(">q", int(v))
+        import numpy as np
+
+        arr = np.asarray(value, dtype=np.int64).astype(">i8", copy=False)
+        out += struct.pack(">i", arr.size) + arr.tobytes()
     else:
         raise ValueError(f"无法写入的 tag id: {tid}")
 

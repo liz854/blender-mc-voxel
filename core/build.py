@@ -7,7 +7,7 @@ import numpy as np
 from .fill import fill_interior, fill_interior_2d, flood_colors, neighborhood_std
 from .gravity import enforce_gravity_support, is_gravity_block
 from .ir import BlockState, VoxelModel
-from .palette import TEXTURE_BIN_CENTERS, texture_bin
+from .palette import TEXTURE_BIN_CENTERS, TEXTURE_BIN_EDGES
 from .voxelize import voxelize_surface
 from .yzx import mask_to_flat
 
@@ -53,14 +53,33 @@ def texture_targets_by_color(uniq_keys, inverse, vox_std):
 
     返回每色的目标 std，长度 K。
     """
-    order = np.argsort(inverse, kind="stable")
-    sorted_std = np.asarray(vox_std, dtype=np.float64)[order]
-    counts = np.bincount(inverse, minlength=len(uniq_keys))
+    n_colors = len(uniq_keys)
+    target = np.zeros(n_colors, dtype=np.float64)
+    if n_colors == 0:
+        return target
+    # 先按色号分组、组内再按 std 升序（等价于 np.unique + 各段 np.percentile(..., 25)
+    # 的 linear 插值），避免对十几万组逐组调 np.percentile 的 Python 调度开销。
+    inverse_arr = np.asarray(inverse)
+    std_arr = np.asarray(vox_std, dtype=np.float64)
+    order = np.lexsort((std_arr, inverse_arr))
+    sorted_std = std_arr[order]
+    counts = np.bincount(inverse_arr, minlength=n_colors)
     edges = np.concatenate(([0], np.cumsum(counts)))
-    target = np.empty(len(uniq_keys), dtype=np.float64)
-    for ci in range(len(uniq_keys)):
-        seg = sorted_std[edges[ci] : edges[ci + 1]]
-        target[ci] = float(np.percentile(seg, 25)) if seg.size else 0.0
+    nonempty = counts > 0
+    n = counts[nonempty]
+    pos = 0.25 * (n - 1)
+    lo = np.floor(pos).astype(np.int64)
+    hi = np.minimum(lo + 1, n - 1)
+    gamma = pos - lo
+    base = edges[:-1][nonempty]
+    a = sorted_std[base + lo]
+    b = sorted_std[base + hi]
+    # 与 numpy _lerp 一致的分支插值，保证浮点结果位级一致
+    diff = b - a
+    interp = a + gamma * diff
+    high_half = gamma >= 0.5
+    interp[high_half] = b[high_half] - diff[high_half] * (1.0 - gamma[high_half])
+    target[nonempty] = interp
     return target
 
 
@@ -240,12 +259,15 @@ def build_voxel_model(
     # 只取命中格的颜色。老写法先把整个颜色网格 transpose + reshape
     # 复制一份（300³ 时 648 MB 白复制），换成三维花式索引省掉这一份。
     ys, zs, xs = np.unravel_index(hit, (size[1], size[2], size[0]))
-    vox_rgb = np.nan_to_num(np.asarray(rgb, dtype=np.float64)[xs, ys, zs], nan=127.0)
+    # 先按原生精度（C 路径为 float32）只抽取命中格，再转 float64 给 Lab 计算，
+    # 避免把整张 300³ 颜色网格先复制成 float64（约 648 MB）再做三维花式索引。
+    vox_rgb = np.asarray(rgb)[xs, ys, zs]
+    vox_rgb = np.where(np.isnan(vox_rgb), 127.0, vox_rgb)
 
     if progress:
         progress("匹配方块")
 
-    vox_u8 = np.clip(np.round(vox_rgb), 0, 255).astype(np.uint8)
+    vox_u8 = np.clip(np.rint(vox_rgb), 0, 255).astype(np.uint8)
 
     # 唯一色用 uint32 键做一维 unique（见 pack_rgb_keys 的注释）。
     uniq_keys, inverse = np.unique(pack_rgb_keys(vox_u8), return_inverse=True)
@@ -258,16 +280,20 @@ def build_voxel_model(
     if texture_match and getattr(palette, "has_texture_info", False):
         vox_std = neighborhood_std(xs, ys, zs, rgb, size)
         target_std = texture_targets_by_color(uniq_keys, inverse, vox_std)
-        bin_centers = np.asarray(TEXTURE_BIN_CENTERS)[
-            [texture_bin(s) for s in target_std]
-        ]
-        matched = palette.nearest_batch(uniq_rgb, stds=bin_centers, exact=True)
-    else:
-        matched = palette.nearest_batch(uniq_rgb, exact=True)
+        bins = np.searchsorted(np.asarray(TEXTURE_BIN_EDGES), target_std, side="right")
+        bin_centers = np.asarray(TEXTURE_BIN_CENTERS, dtype=np.float64)[bins]
 
-    if noise > 0 and len(uniq_keys) and len(palette.names) > 1 and hasattr(palette, "nearest_topk"):
+    use_noise = (
+        noise > 0 and len(uniq_keys) and len(palette.names) > 1
+        and hasattr(palette, "nearest_topk")
+    )
+    if not use_noise:
+        matched = palette.nearest_batch(uniq_rgb, stds=bin_centers, exact=True)
+
+    if use_noise:
         # 噪声：同色区域里按比例换成绩次优的方块，打散大面墙的单调感。
         # 用体素坐标哈希而不是随机数，保证同一模型每次导出一致。
+        # 注意：此分支只用 top[0]/top[1]，不再额外跑一遍 nearest_batch。
         top = palette.nearest_topk(uniq_rgb, stds=bin_centers, k=2)
         h = (
             (np.asarray(xs, dtype=np.int64) * 73856093)

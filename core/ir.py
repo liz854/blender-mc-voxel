@@ -116,10 +116,9 @@ class VoxelModel:
         air_idx = [i for i in used if self.palette[int(i)].is_air]
         others = [int(i) for i in used if not self.palette[int(i)].is_air]
         order = air_idx[:1] + others
-        remap = {int(old): new for new, old in enumerate(order)}
         out = VoxelModel(self.size, [self.palette[i] for i in order])
-        flat = np.zeros(self.volume, dtype=np.int64)
-        for old, new in remap.items():
-            flat[self.blocks == old] = new
-        out.blocks = flat
+        lut = np.zeros(len(self.palette), dtype=np.int64)
+        for new_i, old_i in enumerate(order):
+            lut[old_i] = new_i
+        out.blocks = lut[self.blocks]
         return out

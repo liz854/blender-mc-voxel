@@ -4,7 +4,7 @@
 
 ![Blender 里的小房子体素化后的等距预览](docs/images/house.png)
 
-> 状态：在 **Blender 5.3.0** 实机验收通过，，`pytest` **225 项**全绿，导出结果在 **MC 26.3 + Fabric + Litematica 0.29.1** 游戏内 Load 成功。
+> 状态：在 **Blender 5.3.0** 实机验收通过，`pytest` **241 项**（原生加速开启 / 纯 numpy 回退双模式）全绿，导出结果在 **MC 26.3 + Fabric + Litematica 0.29.1** 游戏内 Load 成功。
 
 ## 功能一览
 
@@ -481,17 +481,44 @@ python tools/list_blocks.py    # 输出 dist/available_blocks.md
 
 ## 性能（实测）
 
-Windows / Ryzen 机器，球体 4096 个三角形，`solid=True`（最坏情况，空心更快）：
+### 预编译原生 C 加速（安装即用，无需编译器）
 
-| 网格 | 耗时 | 峰值内存 | 优化前 |
+扩展 zip 和源码里都自带编译好的 `core/_mc_voxel_native.dll`，`ctypes` 直接加载：
+
+- **零依赖、通用 CPU**：C99 编写，`-O3 -march=x86-64 -mtune=generic -shared -static` 全静态编译，不带 `-march=native`，所有 64 位 Intel/AMD 处理器都能用；只依赖 Windows 自带的 `KERNEL32` 和 UCRT，不需要装 MinGW 或 VC++ 运行库。
+- **多线程**：SAT 体素化和邻域 std 用 Win32 `CreateThread` 并行（最多 16 线程，按 `min(16, CPU 逻辑核数)` 自动取）。
+- **自动回退、绝不报错**：非 Windows、缺 DLL、ABI 自检失败、模型单边长超过 1023 格，或设了 `MC_VOXEL_DISABLE_NATIVE=1` 时，自动走纯 numpy 实现，结果拓扑一致、测试全绿。
+- **自检可见**：`blender -b --python tools/cli_export.py -- --check` 输出里的 `checks.native_accel` 会写明 `native_enabled` 与状态（回退不影响 `ok=True`）。
+
+同一台机器（32 逻辑核）、369 色带纹理 std 的真实色板下，0.3.2 原版 vs 本版实测：
+
+| 场景 | 0.3.2 原版 | 纯 numpy 回退 | C 单线程 | C 16 线程 |
+|---|---|---|---|---|
+| 100³ 空心球 | 0.495 s | 0.200 s（2.5×） | 0.034 s（14.6×） | **0.023 s（21.3×）** |
+| 100³ 实心球 | 2.155 s | 0.432 s（5.0×） | 0.094 s（23.0×） | **0.061 s（35.4×）** |
+| 200³ 空心球 | 2.288 s | 1.106 s（2.1×） | 0.176 s（13.0×） | **0.118 s（19.3×）** |
+| 200³ 实心球 | 16.737 s | 3.014 s（5.6×） | 0.712 s（23.5×） | **0.527 s（31.7×）** |
+| 300³ 空心球 | 5.583 s | 3.325 s（1.7×） | 0.495 s（11.3×） | **0.349 s（16.0×）** |
+| 300³ 实心球（1400 万格） | 62.469 s | 10.035 s（6.2×） | 2.605 s（24.0×） | **1.810 s（34.5×）** |
+| 多色纹理 100³（6.5 万三角形 + 噪声） | 3.080 s | 0.637 s（4.8×） | 0.247 s（12.4×） | **0.253 s（12.2×）** |
+| 多色纹理 200³（16 万三角形 + 噪声） | 12.330 s | 2.584 s（4.8×） | 1.121 s（11.0×） | **1.035 s（11.9×）** |
+| 导出 200³ 实心 `.litematic`（仅写文件） | 0.846 s | 0.537 s（1.6×） | 0.525 s（1.6×） | **0.564 s（1.5×）** |
+
+少核机器用户看到的是「C 单线程」到「C 多线程」之间的加速（单线程也有 11~24 倍）。
+
+- 可选环境变量：`MC_VOXEL_DISABLE_NATIVE=1` 强制回退纯 numpy；`MC_VOXEL_THREADS=N` 指定原生线程数（1~16）。
+- 维护者改了 `native/mc_native.c` 后重新编译：`python tools/build_native.py`（自动找 WinLibs gcc，编译后自动查依赖表并跑 ABI 自检，用户无需执行）。`tools/pack.py` 会校验 zip 内确实包含该 DLL。
+- 其余主要提速点：16 轴 SAT 改为 C 多线程条带扫描；BFS 填实 / 多源颜色扩散 / 3×3×3 邻域 std 移到 C；25% 分位数目标纹理、纹理分箱、颜色最近邻改为向量化，并去掉噪声分支里白跑的一遍 `nearest_batch`；`pack_bits` 按 gcd 位宽分组打包，NBT 整型数组直接字节序转换。
+
+历史 Python 阶段测试（4096 三角形球体，`solid=True`）：
+
+| 网格 | 耗时 | 峰值内存 | 更早期 |
 |---|---|---|---|
 | 100³（51 万方块） | **0.67 s** | 113 MB | 2.5 s |
 | 200³（414 万方块） | **4.29 s** | 651 MB | 16.5 s |
 | 300³（1400 万方块） | **17.8 s** | 2.1 GB | 约 63 s |
-| 导出 100 万方块 | **0.08 s** | — | — |
-| 色板构建（369 种方块） | **0.4 ms** | — | 725 ms |
 
-复跑：`python tools/bench.py 100 200 300`。
+早期测试复跑：`python tools/bench.py 100 200 300`。
 
 几个提速点值得记着：
 
@@ -548,7 +575,10 @@ blender.exe -b examples/05_bugtest.blend --python tools/bugtest_export.py
 ```
 blender_manifest.toml
 __init__.py              只做 register/unregister，顶层不 import bpy
+native/mc_native.c       原生 C 性能核心（SAT、BFS 填实/补色、邻域 std，Win32 多线程）
 core/                    除 mesh_data.py 外不 import bpy，可脱离 Blender 跑
+  _native.py             惰性加载预编译 DLL、ABI 自检、回退状态；不可用自动回退 numpy
+  _mc_voxel_native.dll   预编译原生库（Windows x86-64 静态链接，随包分发）
   coords.py              唯一的坐标转换入口（bl_x, bl_z, -bl_y）
   ir.py                  VoxelModel / BlockState
   yzx.py                 唯一的 YZX 索引 + bit packer
@@ -573,10 +603,11 @@ ui/                      面板、操作符、属性
   preview_render.py      等距预览图（Workbench 渲染，唯一在 ui 里碰渲染的）
 data/fallback_palette.json
 examples/                5 个示例场景
-tests/                   225 项
+tests/                   241 项（原生开启 / MC_VOXEL_DISABLE_NATIVE=1 双模式全绿）
 docs/images/             README 用的图
 tools/
   _paths.py              工具脚本共用的路径解析（自动找 jar / schematics，别写死本机路径）
+  build_native.py        维护者重新编译 _mc_voxel_native.dll（用户安装无需运行）
   verify.py              端到端验收
   blender_m1.py          Blender 真机验收（57 项）
   blender_suzanne.py     猴头演示：体素化 + 渲染预览 + 导出

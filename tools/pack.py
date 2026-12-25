@@ -52,6 +52,13 @@ def main():
         names = z.namelist()
     assert "blender_manifest.toml" in names, "manifest 必须在 zip 根目录"
     assert "__init__.py" in names, "__init__.py 必须在 zip 根目录"
+    # 防止漏放预编译 DLL 导致发布出去只有慢速回退版（显式设环境变量可跳过）
+    if os.environ.get("MC_VOXEL_PACK_NO_NATIVE") != "1":
+        assert "core/_mc_voxel_native.dll" in names, (
+            "core/_mc_voxel_native.dll 未打入 zip：先运行 python tools/build_native.py 编译；"
+            "若确实要打纯回退包，设 MC_VOXEL_PACK_NO_NATIVE=1"
+        )
+        print("校验：原生加速 DLL 已打入 zip ✓")
     print("校验：manifest 与 __init__.py 都在根目录 ✓")
     return 0
 
