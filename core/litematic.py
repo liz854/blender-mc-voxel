@@ -48,7 +48,11 @@ FALLBACK_DATA_VERSION = 5023
 def split_regions(size: Tuple[int, int, int], region_size: int) -> List[Tuple[int, int, int, int, int, int]]:
     """递归沿最长轴切块，返回 [(ox, oy, oz, sx, sy, sz), ...]。"""
     out: List[Tuple[int, int, int, int, int, int]] = []
-    region_size = max(1, int(region_size))
+    region_size = int(region_size)
+    if region_size < 0:
+        raise ValueError("region_size 不能为负数")
+    if region_size == 0:
+        return [(0, 0, 0, *size)]
 
     def rec(ox, oy, oz, sx, sy, sz):
         dims = (sx, sy, sz)
@@ -126,16 +130,14 @@ def build_litematic_tree(
 
         # 区域自己的 palette：用到的全局下标 -> 局部下标
         used = np.unique(local_idx)
-        remap = {int(g): new for new, g in enumerate(used)}
         local_palette = [m.palette[int(g)] for g in used]
-        # 索引 0 必须是 air：如果没有空气，插一个到 0 位
+        lut = np.zeros(len(m.palette), dtype=np.int64)
+        lut[used] = np.arange(len(used), dtype=np.int64)
+        # 索引 0 必须是 air：如果没有空气，插一个到 0 位，所有映射同步 +1
         if not local_palette[0].is_air:
             local_palette.insert(0, BlockState(AIR))
-            remap = {g: new + 1 for g, new in remap.items()}
-
-        local_flat = np.zeros_like(local_idx)
-        for g, new in remap.items():
-            local_flat[local_idx == g] = new
+            lut[used] += 1
+        local_flat = lut[local_idx]
 
         bits = bits_for(len(local_palette))
         longs = pack_bits(local_flat, bits)

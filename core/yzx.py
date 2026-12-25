@@ -38,10 +38,14 @@ def bits_for(palette_size: int) -> int:
 
 
 def pack_bits(indices, bits: int):
-    """把索引数组紧密打进 int64 long 数组。返回 np.uint64 视图安全的 int64 数组。
+    """把索引数组紧密打进 int64 long 数组。返回 Python int list（NBT LongArray）。
 
-    返回的是 list[int]（有符号 64 位语义，写 NBT LongArray 用）。
+    利用 LCM(bits, 64) 周期性把数组 reshape 成 (组数, 每组元素数)，
+    对组内每列做固定偏移的普通切片 OR 运算，避免 np.bitwise_or.at 的慢速非缓冲写入。
+    位布局与逐位定义严格一致。
     """
+    import math
+
     idx = np.asarray(indices, dtype=np.uint64).reshape(-1)
     bits = int(bits)
     if bits < 2:
@@ -50,27 +54,31 @@ def pack_bits(indices, bits: int):
     if n == 0:
         return []
     n_words = (n * bits + 63) // 64
-    words = np.zeros(n_words, dtype=np.uint64)
 
-    pos = np.arange(n, dtype=np.uint64) * np.uint64(bits)
-    word = pos >> np.uint64(6)
-    off = pos & np.uint64(63)
+    g = math.gcd(bits, 64)
+    words_per_group = bits // g      # LCM(bits,64)/64 个 long 为一周期
+    elems_per_group = 64 // g        # 该周期内包含的元素数
+    group_bits = words_per_group * 64
 
-    for b in range(bits):
-        bit = (idx >> np.uint64(b)) & np.uint64(1)
-        sh = off + np.uint64(b)
-        low = sh < np.uint64(64)
-        if low.any():
-            sel = np.nonzero(low)[0]
-            np.bitwise_or.at(words, word[sel], bit[sel] << sh[sel])
-        high = ~low
-        if high.any():
-            sel = np.nonzero(high)[0]
-            tgt = word[sel] + np.uint64(1)
-            np.bitwise_or.at(words, tgt, bit[sel] << (sh[sel] - np.uint64(64)))
+    # 末尾补零到整组（补的 0 不改变任何 OR 位，最后截取有效 word 数即可）
+    n_pad_groups = (n + elems_per_group - 1) // elems_per_group
+    pad_total = n_pad_groups * elems_per_group
+    arr = np.zeros(pad_total, dtype=np.uint64)
+    arr[:n] = idx
+    arr2d = arr.reshape(n_pad_groups, elems_per_group)
 
-    # 转成有符号 64 位（NBT Long 是有符号的）
-    return [int(v) for v in words.astype(np.int64)]
+    words = np.zeros(n_pad_groups * words_per_group, dtype=np.uint64)
+    w2d = words.reshape(n_pad_groups, words_per_group)
+    for k in range(elems_per_group):
+        pos = k * bits
+        w = pos >> 6
+        off = pos & 63
+        v = arr2d[:, k]
+        w2d[:, w] |= v << np.uint64(off)
+        if off + bits > 64:
+            w2d[:, w + 1] |= v >> np.uint64(64 - off)
+
+    return words[:n_words].astype(np.int64).tolist()
 
 
 def unpack_bits(longs, count: int, bits: int):

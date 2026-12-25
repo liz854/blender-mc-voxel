@@ -92,6 +92,26 @@ def test_100_cube_under_five_seconds():
     assert cost < 5.0, f"100³ 体素化用了 {cost:.2f}s"
 
 
+def test_single_triangle_large_candidate_range_is_chunked(monkeypatch):
+    from core import voxelize
+
+    verts = np.array([[0.1, 0.1, 0.1], [8.9, 0.2, 0.1], [0.2, 8.9, 8.8]])
+    tris = np.array([[0, 1, 2]])
+    colors = np.array([[255, 0, 0], [0, 255, 0], [0, 0, 255]], dtype=float)
+    default_mask, default_rgb = voxelize.voxelize_surface(
+        verts, tris, (9, 9, 9), origin=(0, 0, 0), block_size=1.0, colors=colors
+    )
+    monkeypatch.setattr(voxelize, "_BATCH_CELLS", 7)
+
+    mask, rgb = voxelize.voxelize_surface(
+        verts, tris, (9, 9, 9), origin=(0, 0, 0), block_size=1.0, colors=colors
+    )
+    assert np.array_equal(mask, default_mask)
+    assert np.allclose(rgb, default_rgb, equal_nan=True)
+    assert mask.any()
+    assert np.isfinite(rgb[mask]).all()
+
+
 def test_bad_input():
     verts, tris = box_mesh()
     with pytest.raises(IndexError):

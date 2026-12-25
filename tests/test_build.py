@@ -160,6 +160,33 @@ def test_noise_keeps_block_count():
     assert a.total_blocks == b.total_blocks == 216
 
 
+def test_noise_obeys_max_kinds():
+    colors = {
+        "minecraft:flat_block": (120, 120, 120),
+        "minecraft:busy_block": (122, 120, 118),
+        "minecraft:dark_block": (90, 90, 90),
+    }
+    pal = BlockPalette(colors, stds={"minecraft:flat_block": 2, "minecraft:busy_block": 30, "minecraft:dark_block": 3})
+    verts, tris = box_mesh((0, 0, 0), (8, 8, 8))
+    vc = np.tile(np.array([[120.0, 120.0, 120.0]]), (len(verts), 1))
+    base = core_build.build_voxel_model(verts, tris, vc, 1.0, pal, noise=80, max_kinds=1)
+    again = core_build.build_voxel_model(verts, tris, vc, 1.0, pal, noise=80, max_kinds=1)
+    names = {base.palette[int(i)].name for i in np.unique(base.blocks)} - {"minecraft:air"}
+    assert len(names) == 1
+    assert base.total_blocks == again.total_blocks == 512
+    assert np.array_equal(base.blocks, again.blocks)
+
+
+def test_noise_with_single_candidate_palette():
+    pal = BlockPalette({"minecraft:only_block": (120, 120, 120)})
+    verts, tris = box_mesh((0, 0, 0), (3, 3, 3))
+    model = core_build.build_voxel_model(
+        verts, tris, white_colors(len(verts)), 1.0, pal, noise=100, max_kinds=1
+    )
+    assert model.total_blocks == 27
+    assert {model.palette[int(i)].name for i in np.unique(model.blocks)} == {"minecraft:only_block"}
+
+
 def test_max_kinds_limits_variety_without_losing_blocks():
     """方块种类上限：种类被压下来，但方块总数一格不少。"""
     # 六种灰阶色，配六个平均色各差一点的方块

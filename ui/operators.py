@@ -274,6 +274,9 @@ def _prepare(context):
         "autofit": autofit,
         "noise": int(getattr(props, "noise", 0) or 0),
         "max_kinds": int(getattr(props, "max_kinds", 0) or 0),
+        "color_scheme": getattr(props, "color_scheme", "classic") or "classic",
+        "merge_de": float(getattr(props, "merge_de", 0.0) or 0.0),
+        "filter_scheme_pool": not bool((getattr(props, "allow_blocks", "") or "").strip()),
     }
 
 
@@ -310,6 +313,9 @@ def _build_from_st(st, context):
             no_floating_gravity=getattr(props, "gravity_support", True),
             noise=st["noise"],
             max_kinds=st["max_kinds"],
+            color_scheme=st["color_scheme"],
+            merge_de=st["merge_de"],
+            filter_scheme_pool=st["filter_scheme_pool"],
             progress=prog,
         )
     finally:
@@ -373,6 +379,10 @@ def _build_segments(st, origin, size, axis, parts, context):
                 seal_hi=i < len(segments) - 1,
                 noise=st["noise"],
                 max_kinds=st["max_kinds"],
+                color_scheme=st["color_scheme"],
+                merge_de=st["merge_de"],
+                filter_scheme_pool=st["filter_scheme_pool"],
+                max_voxels=core_tiles.DEFAULT_PART_VOXELS,
                 progress=prog,
             )
             if model.total_blocks > props.max_blocks:
@@ -785,6 +795,92 @@ class MCVOXEL_OT_render_preview(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class MCVOXEL_OT_compare_schemes(bpy.types.Operator):
+    """用 4 个选色方案各建一遍并渲染成一张 2×2 对比图，自动打开方便挑"""
+
+    bl_idname = "mc_voxel.compare_schemes"
+    bl_label = "方案对比预览（4 方案）"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        props = _scene(context).mc_voxel
+        try:
+            st = _prepare(context)
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+
+        custom = (props.preview_path or "").strip()
+        if custom:
+            custom = bpy.path.abspath(custom)
+            if not custom.lower().endswith(".png"):
+                custom += ".png"
+            out_path = os.path.splitext(custom)[0] + ".schemes.png"
+        elif bpy.data.filepath:
+            out_path = os.path.splitext(bpy.data.filepath)[0] + ".schemes.png"
+        else:
+            out_path = os.path.join(tempfile.gettempdir(), "mc_voxel_schemes.png")
+
+        from . import preview_render
+
+        cell_px = max(256, min(int(getattr(props, "preview_size", 1024)) // 2, 800))
+        try:
+            res = preview_render.render_scheme_compare(
+                st["verts"], st["tris"], st["colors"],
+                block_size=st["block_size"],
+                palette=st["palette"],
+                out_path=out_path,
+                cell_size=cell_px,
+                solid=props.solid_fill,
+                no_floating_gravity=getattr(props, "gravity_support", True),
+                filter_scheme_pool=st["filter_scheme_pool"],
+                max_voxels=int(props.max_blocks) * 4,
+            )
+        except Exception as exc:
+            self.report({"ERROR"}, f"方案对比渲染失败：{exc}")
+            return {"CANCELLED"}
+
+        props.scheme_compare_path = res["path"]
+        props.last_export_dir = os.path.dirname(res["path"])
+        for s in res["schemes"]:
+            print(
+                f"[mc_voxel] 方案 {s['scheme']}({s['label']}): {s['blocks']} 块, "
+                f"{s['kinds']} 种, 平均色差 {s['mean_delta_e']}"
+            )
+
+        if not bpy.app.background:
+            try:
+                bpy.ops.wm.path_open(filepath=res["path"])
+            except Exception:
+                pass
+
+        lines = [f"{s['label']}：{s['kinds']} 种 / 色差 {s['mean_delta_e']}" for s in res["schemes"]]
+        lines.append("各格按该方案的默认参数生成，选定后可通过面板「选色方案」下拉框切换并微调")
+        _notify("选色方案对比预览", lines)
+        self.report({"INFO"}, f"对比预览已生成：{res['path']}")
+        return {"FINISHED"}
+
+
+class MCVOXEL_OT_open_scheme_compare(bpy.types.Operator):
+    """重新打开上次生成的 4 方案对比预览图"""
+
+    bl_idname = "mc_voxel.open_scheme_compare"
+    bl_label = "打开方案对比图"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        path = (_scene(context).mc_voxel.scheme_compare_path or "").strip()
+        if not path or not os.path.isfile(path):
+            self.report({"ERROR"}, "还没有生成对比图，先点「对比预览」")
+            return {"CANCELLED"}
+        try:
+            bpy.ops.wm.path_open(filepath=path)
+        except Exception as exc:
+            self.report({"ERROR"}, f"打不开图片：{exc}")
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
 # 预设：名字 -> (显示名, 方块尺寸, 实心, 重力检查, 方块种类上限)
 # 三个预设都默认空心：实心会让 Litematica 要渲染的方块成倍增加，44k 方块就能卡住，
 # 而且施工时内部方块白费材料。真需要实心在面板「高级设置 → 效果」里手动开。
@@ -877,6 +973,8 @@ _CLASSES = (
     MCVOXEL_OT_open_panel,
     MCVOXEL_OT_open_folder,
     MCVOXEL_OT_export_all,
+    MCVOXEL_OT_compare_schemes,
+    MCVOXEL_OT_open_scheme_compare,
 )
 
 

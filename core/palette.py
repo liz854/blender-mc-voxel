@@ -269,14 +269,21 @@ class BlockPalette:
                 penalty = self.texture_weight * np.abs(
                     self.stds[None, :] - np.asarray(stds, dtype=np.float64)[:, None]
                 )
+            pl = self.labs
+            p_norm2 = np.einsum("ij,ij->i", pl, pl)
+            q_norm2 = np.einsum("ij,ij->i", labs, labs)
+            pl_t = np.ascontiguousarray(pl.T)
             idx = np.empty(len(labs), dtype=np.int64)
             step = 1024
             for start in range(0, len(labs), step):
-                chunk = labs[start : start + step]
-                d = delta_e76(chunk[:, None, :], self.labs[None, :, :])
+                # 平方欧氏距离用 BLAS 矩阵乘法计算；无纹理惩罚时 argmin 无需开方
+                d2 = q_norm2[start : start + step, None] + p_norm2[None, :] - 2.0 * (
+                    labs[start : start + step] @ pl_t
+                )
+                np.maximum(d2, 0.0, out=d2)
                 if penalty is not None:
-                    d = d + penalty[start : start + step]
-                idx[start : start + step] = np.argmin(d, axis=1)
+                    d2 = np.sqrt(d2) + penalty[start : start + step]
+                idx[start : start + step] = np.argmin(d2, axis=1)
             return [self.names[int(v)] for v in idx]
 
         i, j, k = self._indices(labs)
@@ -301,22 +308,52 @@ class BlockPalette:
         n = len(labs)
         k = max(1, min(int(k), len(self.names)))
         out = np.zeros((k, n), dtype=np.int64)
-        penalty = None
-        if stds is not None and self.has_texture_info:
-            penalty = self.texture_weight * np.abs(
-                self.stds[None, :] - np.asarray(stds, dtype=np.float64)[:, None]
-            )
-        step = 1024
+        if n == 0:
+            return out
+        use_texture = stds is not None and self.has_texture_info
+        uniq_pen = None
+        pen_inv = None
+        std_arr = None
+        if use_texture:
+            std_arr = np.asarray(stds, dtype=np.float64).reshape(-1)
+            # 目标 std 往往只有寥寥几个档位（如纹理分箱后的 4 个中心值）。
+            # 只对这些不同档位算一次惩罚表，避免构造 (n, 方块数) 的巨型矩阵。
+            uniq_std, pen_inv = np.unique(std_arr, return_inverse=True)
+            if len(uniq_std) <= 256:
+                uniq_pen = self.texture_weight * np.abs(
+                    self.stds[None, :] - uniq_std[:, None]
+                )
+        pl = self.labs
+        p_norm2 = np.einsum("ij,ij->i", pl, pl)
+        q_norm2 = np.einsum("ij,ij->i", labs, labs)
+        pl_t = np.ascontiguousarray(pl.T)
+        step = 4096
         for start in range(0, n, step):
             chunk = labs[start : start + step]
-            d = delta_e76(chunk[:, None, :], self.labs[None, :, :])
-            if penalty is not None:
-                d = d + penalty[start : start + step]
             m = chunk.shape[0]
-            part = np.argpartition(d, k - 1, axis=1)[:, :k]
-            rows = np.arange(m)[:, None]
-            order = np.argsort(d[rows, part], axis=1)
-            out[:, start : start + m] = part[rows, order].T
+            d = q_norm2[start : start + step, None] + p_norm2[None, :] - 2.0 * (chunk @ pl_t)
+            np.maximum(d, 0.0, out=d)
+            np.sqrt(d, out=d)
+            if use_texture:
+                s0 = start
+                if uniq_pen is not None:
+                    d += uniq_pen[pen_inv[s0 : s0 + m]]
+                else:
+                    d += self.texture_weight * np.abs(
+                        std_arr[s0 : s0 + m, None] - self.stds[None, :]
+                    )
+            rows = np.arange(m)
+            if k <= 4:
+                # 连续行上的 SIMD argmin 比逐行 argpartition 快得多；原地屏蔽已选列即可
+                # （d 是本轮循环刚分配的临时数组，改它不会影响其它分块）。
+                for ki in range(k):
+                    idx = np.argmin(d, axis=1)
+                    out[ki, start : start + m] = idx
+                    d[rows, idx] = np.inf
+            else:
+                part = np.argpartition(d, k - 1, axis=1)[:, :k]
+                order = np.argsort(d[rows[:, None], part], axis=1)
+                out[:, start : start + m] = part[rows[:, None], order].T
         return out
 
     # ---- 兜底 ----

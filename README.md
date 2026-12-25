@@ -4,24 +4,26 @@
 
 ![Blender 里的小房子体素化后的等距预览](docs/images/house.png)
 
-> 状态：Blender 5.3.0 实机验收通过，`pytest` **225 项**通过；导出文件在 **MC 26.3 + Fabric + Litematica 0.29.1** 中 Load 成功。
+> 状态：版本 **0.3.2**（`blender_manifest.toml`）。Blender 5.3.0 / 5.3.1 实机验收通过；`pytest` **250 项**在原生加速开启与纯 numpy 回退两种模式下均通过；导出文件在 **MC 26.3 + Fabric + Litematica 0.29.1** 中 Load 成功。
 
 ## 功能一览
 
 | 能力 | 说明 |
 |---|---|
-| **体素化** | 三角形-体素 16 轴 SAT，斜面与尖角保持原形；按覆盖尺寸分组批量计算，4096 个三角形的模型在 200³ 网格下耗时 4.29 s |
-| **导出 .litematic** | Litematica 投影，游戏里按 `M` → Load Schematic 直接用；多 region、带元数据 |
-| **真实方块配色** | 直接读客户端 jar：1288 个 blockstate → 筛出 **369 种**整方块（面板默认可用 345 种），按 CIE Lab ΔE76 最近邻匹配 |
-| **纹理感知匹配** | 低粗糙度的面匹配低粗糙度方块，高粗糙度的面匹配高粗糙度方块，避免平滑表面选中带斑点纹理的方块 |
+| **体素化** | 三角形-体素 16 轴 SAT，斜面与尖角保持原形；默认调用随包预编译的原生 C 核心（Windows x86-64），不可用时自动回退纯 numpy 实现 |
+| **原生加速分发** | `core/_mc_voxel_native.dll` 已静态编译进安装包，无需用户安装编译器或运行库；通用 x86-64 指令集，仅依赖 Windows 系统库 |
+| **导出 .litematic** | Litematica 投影，游戏里按 `M` → Load Schematic 使用；支持多 region、带元数据 |
+| **真实方块配色** | 直接读客户端 jar：1288 个 blockstate 筛出 **369 种**整方块（面板默认可用 345 种），按 CIE Lab ΔE76 最近邻匹配 |
+| **选色方案** | 提供经典保真、智能聚类保色、哑光净面建筑、复古 16 色板四种配色预设；支持在面板直接渲染四方案对比图，CLI 返回选色参数与色差指标 |
+| **纹理感知匹配** | 低粗糙度的面匹配低粗糙度方块，高粗糙度的面匹配高粗糙度方块，减少平滑表面选中带斑点纹理方块的情况 |
 | **尺寸控制** | 可指定方块尺寸（1 体素 = N 米），或按目标格数（如高 200 格）自动反算倍率 |
 | **世界限高** | 主世界 / 下界 / 末地的高度上限从 jar 的 `dimension_type` 读取；超限时自动调整倍率或中止并给出处理方式 |
-| **重力方块保护** | 无支撑的沙子 / 沙砾 / 混凝土粉末替换为颜色相近的非重力方块，避免放置后塌落 |
+| **重力方块保护** | 无支撑的沙子 / 沙砾 / 混凝土粉末替换为颜色相近的非重力方块，降低放置后塌落的概率 |
 | **白名单 / 禁用** | 限定使用的方块，或排除指定方块（支持 `*` 通配与面板内搜索添加） |
 | **等距预览图** | 正交相机 + 真实方块平均色 + 接触阴影，无需进入游戏即可查看效果 |
-| **超上限自动分块** | 模型过大时按最长轴切成多段分别体素化、导出，峰值内存按单段计算；格子边界对齐，拼接不错位 |
-| **噪声去单调** | 大面积同色区域按比例混入次近方块，降低重复感；由坐标哈希决定，同一模型多次导出结果一致 |
-| **方块种类上限** | 默认 24 种。超出时将使用数量最少的方块合并至颜色最接近的保留方块；Litematica 为每种方块单独建立缓存，种类越多加载越慢 |
+| **超上限自动分块** | 模型过大时按最长轴切成多段分别体素化、导出，峰值内存按单段计算；格子边界对齐（0.3.2 修正了切分边界与封盖逻辑） |
+| **噪声去单调** | 大面积同色区域按比例混入次近方块；由坐标哈希决定，同一模型多次导出结果一致 |
+| **方块种类上限** | 默认 24 种。0.3.2 起在颜色匹配与重力检查之后统一收敛种类；开启重力保护时合并目标仅取非重力保留方块，避免把非重力方块并回悬空重力方块 |
 | **照明方块开关** | 可整体排除蛙鸣灯、菌光体、海晶灯等自带光源的方块，默认开启 |
 | **工作方块默认关** | 熔炉、工作台、村民工作站、红石机械等带 BlockEntity 的方块默认不参与匹配；可在高级设置中开启 |
 | **批量导出** | 指定输出目录，场景中每个网格物体各导出一个投影；单个失败不中断整批 |
@@ -49,7 +51,7 @@
 
 除 MC 版本需与客户端 jar 对应外，其余组件均为「该版本或更高即可」。
 
-上表所列组合已通过完整验收（`pytest` 225 项、端到端 19 项、Blender 真机验收）。其他版本组合尚未进行全量测试，使用前建议先以 `examples/05_bugtest.blend` 导出并在游戏内 Load，确认格式与方块映射正常。
+上表所列组合已通过完整验收（`pytest` 250 项、端到端 19 项、Blender 真机验收）。其他版本组合尚未进行全量测试，使用前建议先以 `examples/05_bugtest.blend` 导出并在游戏内 Load，确认格式与方块映射正常。
 
 ### 方式一：装发布包（普通用户）
 
@@ -86,18 +88,18 @@ blender.exe --command extension install-file -r user_default -e dist/mc_voxel_ex
 - **卸载**：Add-ons 列表里取消勾选，或右上角 `▾` → Uninstall
 - 色板缓存位于扩展用户目录，卸载不会删除；如需重建，删除 `block_colors.json` 或更换 jar
 
-## 给 AI / 脚本用（不用打开 Blender）
+## 命令行接口（供 AI / 脚本调用）
 
 安装、自检、导出均有命令行入口，不依赖界面操作，可用于自动化与批量处理。
 
 ```bash
-# 1. 装（自动找 Blender、打包、安装、自检）
+# 1. 安装（自动找 Blender、打包、安装、自检）
 python tools/install.py
 
-# 2. 自检（扩展装没装、jar 找到没、色板多少种）
+# 2. 环境自检（含扩展版本、客户端 jar、色板数量、原生加速 native_accel 状态）
 blender -b --python tools/cli_export.py -- --check
 
-# 3. 导出：任意模型 → .litematic
+# 3. 导出模型为 .litematic
 blender -b --python tools/cli_export.py -- --input avocado.glb --cells 64
 
 # 带预览图和 JSON 结果
@@ -106,15 +108,16 @@ blender -b --python tools/cli_export.py -- --input house.blend --cells 120 \
 ```
 
 支持 `.blend` / `.glb` / `.gltf` / `.obj` / `.fbx` / `.stl` / `.ply`。
-贴图模型按 UV 自动烘焙到顶点色，无需手动处理。
+贴图模型按 UV 自动烘焙到顶点色，无需手动处理。完整参数表见 [AGENTS.md](AGENTS.md)。
 
-结果一律是 JSON：
+结果为 JSON 格式，包含 `color_scheme` 选色参数与色差统计字段：
 
 ```json
 {
   "ok": true,
   "grid": [60, 44, 38], "blocks": 8596, "kinds": 14, "parts": 1,
-  "outputs": [{"path": "…/a.litematic", "blocks": 8596, "bytes": 558733}],
+  "color_scheme": {"id": "classic", "label": "经典保真", "max_kinds": 24, "noise": 0, "merge_de": 0.0, "mean_delta_e": 7.1, "p95_delta_e": 14.2},
+  "outputs": [{"path": "…/a.litematic", "blocks": 8596, "size": [60,44,38], "kinds": 14, "bytes": 558733}],
   "palette": {"source": "jar", "total": 345, "candidates": 369},
   "warnings": []
 }
@@ -222,6 +225,32 @@ cost = ΔE76(色差) + 1.0 × |std_方块 − std_目标|
 | T6 五级灰阶 | 每级混入矿石 | 每级一种，无矿石 |
 
 色板不含纹理信息时（兜底 96 色、工具脚本直接传 `colors`）该功能自动关闭。可手动关闭：`build_voxel_model(..., texture_match=False)`。
+
+### 选色方案
+
+面板主区「选色方案」下拉框提供四种配色预设。切换下拉框会将该方案的默认 `max_kinds`、`noise`、`merge_de` 写入高级设置对应滑条，用户可继续手动修改。点击下拉框下方的**「对比预览（4 方案）」**按钮，可用当前选中模型按四个方案的默认参数分别体素化并渲染，合成为一张 2×2 对比图并保存（非后台模式下自动打开图片查看器）。对比图中各方案统一使用该方案的默认参数，与当前面板滑条值独立。
+
+![四种选色方案对比预览](docs/images/color_schemes.png)
+
+上图为 `05_bugtest.blend`（最长边 90 格、空心、369 色含纹理信息色板）的实测输出。对应方块种类数与颜色匹配阶段平均色差（Lab ΔE76，按体素数加权，不含噪声、重力替换与种类合并的影响）如下：
+
+| 方案 | 参数标识 | 选色规则 | 默认 `max_kinds` / `noise` / `merge_de` | 实测种类与平均 ΔE |
+|---|---|---|---|---|
+| 经典保真（默认） | `classic` | 按精确 ΔE76 匹配每个唯一色；`merge_de > 0` 时先将 Lab 空间相近的颜色归并分组再匹配 | 24 / 0 / 0.0 | 24 种 / 8.16 |
+| 智能聚类保色 | `cluster` | 在 Lab 空间对唯一色做确定性 K-means 聚类（最远点初始化、体素数加权迭代），簇数取 `max_kinds`（若 `max_kinds ≤ 0` 取 16），以组平均色匹配方块 | 16 / 0 / 0.0 | 14 种 / 8.29 |
+| 哑光净面建筑 | `matte_building` | 候选池限制为混凝土（非粉末）、非釉面陶瓦及低纹理抛光石类（目标 std ≤ 18），子集色板纹理权重加倍；默认先合并相近色 | 24 / 0 / 6.0 | 14 种 / 13.85 |
+| 复古 16 色板 | `retro16` | 将颜色映射到 16 个固定 PICO-8 锚点色（Lab 最近邻），每个锚点固定匹配候选池中最接近的一种方块；此方案关闭纹理匹配 | 16 / 0 / 0.0 | 16 种 / 13.49 |
+
+上表仅为该测试模型的结果，不同模型的种类数与色差会不同。例如经典方案对平滑渐变的还原通常优于固定锚点或限定材质池方案（后两者引入额外颜色偏移，实测平均 ΔE 更高）。各方案机制差异如下：
+
+- **`cluster` 与按频率压 `max_kinds` 的区别**：`max_kinds` 按使用数量保留高频方块，使用数量少的强调色（如局部装饰色）可能被合并；K-means 按色彩空间距离分簇，若小面积颜色与主色距离较大，更易单独成簇，但不能保证保留所有小色块。聚类在唯一色集合上执行（加权计数），固定初始化与迭代上限，不使用随机数。
+- **`matte_building` 的代价与限制**：限制候选池后材质表面更均匀，但色域变窄，色块颜色与原始颜色偏差可能增大（上例 `p95_delta_e` 为 54.8）。若合并后哑光池过小（大色板低于 24 色）会按纹理标准差补入少量低纹理非重力方块。用户设置 `allow_blocks` 白名单时，方案的候选池过滤不生效。
+- **`retro16` 的种类上限**：无噪声时非空气方块种类不超过 16（白名单/禁用/重力替换可能改变具体用到的方块）；开启噪声后按常规 `noise` 逻辑混入次优候选，种类可能超过 16。
+- **执行顺序与优先级**：`allow_blocks` / `disable_blocks`（白名单与禁用）先于一切方案规则；重力支撑检查在 `max_kinds` 收敛之前执行。`merge_color_groups` 使用网格索引加速的贪心组长算法（每个组成员到组长的距离均 ≤ `merge_de`），与按权重顺序的暴力贪心结果一致，结果可重复。
+
+CLI 对应参数：`--color-scheme <id>` 选择方案；`--list-schemes` 输出方案描述与默认参数 JSON；`--merge-de` 覆盖合并阈值；显式传入 `--max-kinds` / `--noise` 时覆盖方案默认值。`--compare-schemes`（可配 `--compare-out`）在主流程之外生成上述四方案对比图，并在结果 JSON 的 `comparison_preview.schemes` 中返回四个方案的 `blocks`、`kinds`、`mean_delta_e`、`p95_delta_e`（需要单段网格，多段分块时跳过并在 `warnings` 说明）。
+
+结果 JSON 的 `color_scheme.mean_delta_e` / `p95_delta_e` 用于判断颜色匹配误差：当 `p95_delta_e > 25` 时 `warnings` 会追加一条建议（改用 `cluster` 或增大 `max_kinds`）。该阈值是固定经验提示，不适用于所有模型（例如用户主动选择高保真之外的方案时）。AI 调用建议先看 `comparison_preview` 的统计并查看对比图，再选定方案正式导出。
 
 ### 重力方块支撑
 
@@ -429,7 +458,7 @@ house_x4of4.litematic
 无需安装 Blender 即可运行：
 
 ```bash
-python -m pytest -q          # 225 项，通过
+python -m pytest -q          # 250 项，通过
 python tools/verify.py       # 端到端 19 项检查，产物写到 dist/
 ```
 
@@ -475,19 +504,47 @@ python tools/list_blocks.py    # 输出 dist/available_blocks.md
 
 ## 性能（实测）
 
-Windows / Ryzen 机器，球体 4096 个三角形，`solid=True`（最坏情况，空心更快）：
+### 原生 C 核心与分发方式
 
-| 网格 | 耗时 | 峰值内存 | 优化前 |
-|---|---|---|---|
-| 100³（51 万方块） | **0.67 s** | 113 MB | 2.5 s |
-| 200³（414 万方块） | **4.29 s** | 651 MB | 16.5 s |
-| 300³（1400 万方块） | **17.8 s** | 2.1 GB | 约 63 s |
-| 导出 100 万方块 | **0.08 s** | — | — |
-| 色板构建（369 种方块） | **0.4 ms** | — | 725 ms |
+扩展安装包内置预编译文件 `core/_mc_voxel_native.dll`，由 `native/mc_native.c`（C99）编译生成，Python 端通过 `ctypes` 调用：
 
-复现：`python tools/bench.py 100 200 300`。
+- **加速范围**：16 轴 SAT 表面体素化、6 连通外部空气 BFS（内部填充）、多源 BFS 颜色补全、3×3×3 邻域颜色标准差均移到 C 实现；后两者以及体素化按 x 轴条带使用 Win32 `CreateThread` 并行。默认线程数为 `min(16, CPU 逻辑核数)`。
+- **兼容性与依赖**：编译参数为 `-O3 -march=x86-64 -mtune=generic -shared -static`（未使用 `-march=native`），适用于所有 x86-64 Windows 处理器。静态链接后仅依赖系统 `KERNEL32.dll` 与 Windows 10/11 自带的 UCRT（`api-ms-win-crt-*`），不依赖 MinGW 运行库或 VC++ 运行库，最终用户无需安装编译器。
+- **自动回退条件**（满足任一即走纯 numpy，不报错）：
+  - 非 Windows 系统、DLL 文件缺失或损坏、启动 ABI 自检未通过；
+  - 设置环境变量 `MC_VOXEL_DISABLE_NATIVE=1`（或 `true` / `yes`）；
+  - 当前待处理的体素网格任一轴尺寸 > 1023（受 C 队列坐标位打包限制；分块导出时逐段判断，超出的段单独回退）；
+  - `outside_mask` / `fill_interior` 显式传入非空 `max_iter`（仅 Python API）。
+- **自检与线程覆盖**：`cli_export.py --check` 的 JSON 中 `checks.native_accel` 字段报告 `native_enabled`（布尔值）与 `status`。回退不影响自检整体 `ok` 判定。`MC_VOXEL_THREADS=N`（1–16）可手动指定原生线程数。
 
-主要优化项：
+### 端到端实测对比
+
+测试环境：**Windows 11，AMD Ryzen 9 7945HX（16 物理核 / 32 逻辑线程）**，纯 Python 3.13 进程调用 `core.build`；色板为客户端 jar（MC 26.3）解析出的 **369 色带纹理标准差色板**；球体均为 64×32 段 UV 球；多色纹理模型为半径加随机微扰的正弦多色 UV 球，开启 `noise=15`、`max_kinds=24`、纹理匹配与重力保护。下表为单次顺序运行结果（非多轮均值）：
+
+| 测试项 | 0.3.2 原版（纯 numpy） | 本版纯 numpy 回退 | 本版 C 单线程 | 本版 C 16 线程 |
+|---|---|---|---|---|
+| 100³ 空心球 | 0.495 s | 0.200 s（2.5×） | 0.034 s（14.6×） | 0.023 s（21.3×） |
+| 100³ 实心球 | 2.155 s | 0.432 s（5.0×） | 0.094 s（23.0×） | 0.061 s（35.4×） |
+| 200³ 空心球 | 2.288 s | 1.106 s（2.1×） | 0.176 s（13.0×） | 0.118 s（19.3×） |
+| 200³ 实心球 | 16.737 s | 3.014 s（5.6×） | 0.712 s（23.5×） | 0.527 s（31.7×） |
+| 300³ 空心球 | 5.583 s | 3.325 s（1.7×） | 0.495 s（11.3×） | 0.349 s（16.0×） |
+| 300³ 实心球（约 1400 万格） | 62.469 s | 10.035 s（6.2×） | 2.605 s（24.0×） | 1.810 s（34.5×） |
+| 多色纹理 100³（6.5 万三角形） | 3.080 s | 0.637 s（4.8×） | 0.247 s（12.4×） | 0.253 s（12.2×） |
+| 多色纹理 200³（16 万三角形） | 12.330 s | 2.584 s（4.8×） | 1.121 s（11.0×） | 1.035 s（11.9×） |
+| 仅写文件：200³ 实心 `.litematic` | 0.846 s | 0.537 s（1.6×） | 0.525 s（1.6×） | 0.564 s（1.5×） |
+
+**结果解释与预期边界**（使用其他机器或模型时不应按表中倍率线性外推）：
+
+1. 表内加速比仅为上述硬件、色板与用例下的实测比值。不同 CPU 的核心数、内存带宽与缓存大小会改变多线程加速比；4–8 核桌面 CPU 的多线程倍率通常会低于 16 线程测试值，**C 单线程列**是低核数或受限线程环境可参考的量级。
+2. 纯 numpy 回退路径同步做了算法优化（`merge_de` 与纹理统计向量化、分箱与 BLAS 距离计算、去掉噪声分支多余的一次距离计算、位打包与 NBT 转换优化），因此即使禁用 DLL 也比 0.3.2 快约 1.7–6.2 倍，但仍明显慢于 C 路径。
+3. `.litematic` 写文件的加速比低，是因为 200³ 实心模型（4.1M 方块）序列化后的 NBT 数据量小，耗时主要由 gzip 压缩决定（profile 中约 0.30 s 为 `zlib.compress`），压缩算法未做并行化。文件小不代表 Litematica 加载快，游戏内加载耗时主要取决于 `kinds` 与总方块数。
+4. 原生 BFS 颜色补全与纯 numpy 倍增扩散在多个表面颜色距离相同的体素上可能选取不同的来源颜色；二者在内部填充的拓扑形状上完全一致，SAT 体素化掩码完全一致，但不保证逐格选色字节级相同。相同代码路径下输出是确定的。
+
+维护者修改 `native/mc_native.c` 后可运行 `python tools/build_native.py` 重新编译 DLL（脚本会检查导入表不含 MinGW 运行库并执行独立进程 ABI 自检）。`tools/pack.py` 打包时会断言 zip 中包含该 DLL（除非显式设置 `MC_VOXEL_PACK_NO_NATIVE=1`）。
+
+### 早期纯 Python 实现的优化记录
+
+在引入原生 C 核心之前，纯 numpy 实现的参考耗时为：4096 三角形球体 `solid=True` 时 100³ 约 0.67 s（113 MB 峰值内存）、200³ 约 4.29 s（651 MB）、300³ 约 17.8 s（2.1 GB）。复现脚本：`python tools/bench.py 100 200 300`（注：该脚本现在会调用已启用的原生路径，上述数值为历史 Python 路径实测值）。主要算法优化如下：
 
 - **唯一色用 uint32 键做一维 unique**。`np.unique(colors, axis=0)` 要对 400 万行逐行排序，200³ 时 3 秒；把 `(r,g,b)` 压成一个整数后走一维 unique，降到几十毫秒。
 - **匹配结果向量化散射**。旧实现逐体素执行 Python 循环（构造 tuple + 查字典），200³ 的 414 万方块耗时 1.5-3 秒，是流水线中耗时最大的环节。现仅对唯一色循环（几十到几百次），再以 `inverse` 散射到全部体素。
@@ -542,37 +599,47 @@ blender.exe -b examples/05_bugtest.blend --python tools/bugtest_export.py
 ```
 blender_manifest.toml
 __init__.py              只做 register/unregister，顶层不 import bpy
+native/mc_native.c       原生 C 性能核心（SAT、BFS 填充/补色、邻域 std、Win32 多线程）
 core/                    除 mesh_data.py 外不 import bpy，可脱离 Blender 运行
+  _native.py             原生 DLL 惰性加载、ABI 自检、回退判断
+  _mc_voxel_native.dll   预编译 Windows x86-64 原生库（随扩展 zip 分发）
   coords.py              唯一的坐标转换入口（bl_x, bl_z, -bl_y）
   ir.py                  VoxelModel / BlockState
   yzx.py                 唯一的 YZX 索引 + bit packer
-  voxelize.py            三角形-体素 AABB 的 16 轴 SAT（按尺寸分组批量算）
+  voxelize.py            三角形-体素 AABB 的 16 轴 SAT（原生 / numpy 双路径）
   fill.py                6-连通 flood fill 内部填充 + 颜色扩散 + 邻域颜色 std
   gravity.py             重力方块支撑检查
-  png.py                 最小 PNG 解码（zlib + struct，支持 4bit 调色板）
+  schemes.py             4 个选色方案定义与颜色归并算法
+  compare.py             多方案对比图拼图与标签绘制（纯 numpy）
+  png.py                 PNG 解码与编码（zlib + struct）
   pack.py                资源包解析 → 方块平均色 + 纹理标准差
   color.py               sRGB → Lab(D65)、ΔE76
-  palette.py             32³ Lab LUT（纹理 4 档各一张）+ 白名单/禁用 + 纹理感知匹配
+  palette.py             32³ Lab LUT（按需构建）+ 白名单/禁用 + 纹理感知匹配 + BLAS 精确匹配
   nbt.py                 NBT 读写（大端、modified UTF-8、gzip）
-  litematic.py           ★ 导出 / 读回（读回只为回归对拍，面板不再提供导入）
-  build.py               网格 → VoxelModel 流水线（含内存守卫）
+  litematic.py           导出 / 读回（读回用于回归对拍，面板不提供导入）
+  build.py               网格 → VoxelModel 流水线（含内存守卫、选色方案与 max_kinds 收口）
   tiles.py               分块导出：切几段、段边界对齐、截面封盖
   limits.py              世界限高：维度 y 范围（从 jar 的 dimension_type 读）
   mcver.py               版本 → DataVersion，从 jar 的 version.json 读
   mesh_data.py           bpy mesh → 顶点/三角形/顶点色（唯一碰 bpy 的 core 文件）
   mesh_export.py         反向：VoxelModel → 外表面网格
 ui/                      面板、操作符、属性
+  props.py               面板属性（含选色方案下拉框及参数联动）
+  operators.py           体素化 / 预览 / 导出 / 四方案对比预览操作符
   picker.py              白名单/禁用框的输入辅助（搜索选方块、清空、明细）
-  paths.py               扩展用户目录（色板缓存放这，注意要传完整包名）
-  preview_render.py      等距预览图（Workbench 渲染，唯一在 ui 里碰渲染的）
+  paths.py               扩展用户目录（色板缓存位置）
+  preview_render.py      等距预览图与四方案对比渲染（Workbench 渲染）
 data/fallback_palette.json
 examples/                5 个示例场景
-tests/                   225 项
-docs/images/             README 用的图
+tests/                   250 项
+docs/images/             README 配图（含四方案对比图）
 tools/
   _paths.py              工具脚本共用的路径解析（自动找 jar / schematics，不硬编码本机路径）
+  build_native.py        维护者重新编译原生 DLL（最终用户无需运行）
+  cli_export.py          无头导出 / 自检 / 方案对比 CLI
+  install.py             一键打包、安装、自检
   verify.py              端到端验收
-  blender_m1.py          Blender 真机验收（57 项）
+  blender_m1.py          Blender 真机验收
   blender_suzanne.py     猴头演示：体素化 + 渲染预览 + 导出
   gravity_demo.py        重力规则验证样本
   bench.py               性能实测
@@ -643,13 +710,15 @@ tools/
 
 ## 验证状态
 
-- `pytest` 225 项通过（含 9 项 golden 回归、13 项资源包解析、10 项重力规则、8 项禁用方块、33 项限高与倍率换算、9 项白名单框增删与 jar 自动查找、11 项纹理感知匹配、11 项分块导出、3 项噪声、1 项方块种类上限、11 项黑名单/工作方块/会变形）
-- `tools/verify.py` 19 项端到端
-- Blender 5.3.0 真机验收（`tools/blender_m1.py`：含禁用/白名单生效且不留空洞、预设、单位换算、限高拦截、倍率反算、等距预览图、平滑两开关、搜索添加/清空/回读明细、jar 自动查找）
-- 真样本双向对拍：可正常读入，重编码逐位相同
-- **游戏内实装已验证**（MC 26.3 + Fabric + Litematica 0.29.1）：16×16×16 空心盒放入 `.minecraft/schematics/`，游戏内 Load 后形状、空心、开口位置、三色分层均符合预期
-- 真实模型验证通过：Suzanne 猴头 55×40×35 / 7509 方块 / 16 种方块，使用 26.3 客户端 jar 的真实色板配色（`tools/blender_suzanne.py`）
-- 性能：100³ **0.67 s** / 113 MB、200³ **4.29 s** / 651 MB、300³ 17.8 s、100 万方块导出 0.08 s
+- `pytest` **250 项**通过：在原生 DLL 开启与 `MC_VOXEL_DISABLE_NATIVE=1`（纯 numpy 回退）两种模式下各运行一次均全部通过（覆盖原有黄金样本、NBT、坐标、分块、限高、重力、噪声、白名单/黑名单测试，以及新增的原生与回退一致性测试 9 项、选色方案与对比拼图测试 9 项）。
+- `tools/verify.py` 19 项端到端：两种模式下均为 19 通过 / 0 失败。
+- Blender 真机验收：
+  - Blender 5.3.0 上通过 `tools/blender_m1.py`；
+  - Blender 5.3.1 上通过 `tools/blender_m1.py`（在启用 0.3.2 原生加速 + 选色方案代码后重跑全部通过）以及 `--check` 自检（确认 `native_accel.native_enabled = true`）；
+  - 实机验证四种 `color_scheme` 下拉切换自动写入默认参数、`mc_voxel.compare_schemes` 生成对比图、白名单优先于方案候选池、`retro16` 导出非空气种类 ≤16。
+- 原生与回退一致性：SAT 体素化掩码与内部填充拓扑逐格一致；25% 分位数与 `np.percentile` 逐组结果一致；`merge_color_groups` 与暴力贪心逐标签一致。
+- 真样本双向对拍：可正常读入，重编码逐位相同。
+- **游戏内实装已验证**（MC 26.3 + Fabric + Litematica 0.29.1，在 0.3.2 之前的版本验证）：16×16×16 空心盒放入 `.minecraft/schematics/`，游戏内 Load 后形状、空心、开口位置、三色分层均符合预期。0.3.2 的 `.litematic` 格式字段未变，但 0.3.2 导出文件尚未在游戏内重新做实装验证。
 
 整条链闭合：Blender 场景 → 体素化 → `.litematic` → 游戏内可见。
 
