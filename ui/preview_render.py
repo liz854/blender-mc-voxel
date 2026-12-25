@@ -237,3 +237,82 @@ def render_iso(
         "faces": int(len(quads)),
         "voxels": int((model.blocks != 0).sum()),
     }
+
+
+def render_scheme_compare(
+    verts,
+    tris,
+    colors,
+    block_size,
+    palette,
+    out_path: str,
+    cell_size: int = 560,
+    solid: bool = False,
+    no_floating_gravity: bool = True,
+    filter_scheme_pool: bool = True,
+    max_voxels: int = 24_000_000,
+) -> dict:
+    """对同一模型用全部选色方案各建一次体素并渲染，拼成带标签的 2x2 对比 PNG。
+
+    每个方案用它自己的推荐 max_kinds / noise / merge_de，展示该方案的招牌效果。
+    返回 {path, width, height, schemes: [{id, label, blocks, kinds, mean_delta_e, ...}]}。
+    """
+    import shutil
+    import tempfile
+
+    from ..core import build as core_build
+    from ..core import compare as core_compare
+    from ..core import schemes as core_schemes
+
+    tmp_dir = tempfile.mkdtemp(prefix="mc_voxel_scheme_cmp_")
+    cells = []
+    summaries = []
+    cell_px = max(256, min(int(cell_size), 1024))
+    try:
+        for i, (sid, meta) in enumerate(core_schemes.SCHEMES.items(), start=1):
+            d = meta["defaults"]
+            model = core_build.build_voxel_model(
+                verts, tris, colors,
+                block_size=float(block_size),
+                palette=palette,
+                solid=bool(solid),
+                no_floating_gravity=bool(no_floating_gravity),
+                noise=int(d["noise"]),
+                max_kinds=int(d["max_kinds"]),
+                color_scheme=sid,
+                merge_de=float(d["merge_de"]),
+                filter_scheme_pool=bool(filter_scheme_pool),
+                max_voxels=int(max_voxels),
+            )
+            png_path = os.path.join(tmp_dir, f"cell_{i}_{sid}.png")
+            render_iso(model, palette=palette, path=png_path, size=cell_px)
+            kinds = len({s.name for s in model.palette if s.name != "minecraft:air"})
+            q = getattr(model, "_color_quality", {}) or {}
+            mean_de = float(q.get("mean_delta_e", 0.0))
+            cells.append({
+                "title": f"{i} {sid}",
+                "subtitle": f"KINDS {kinds}  DE {mean_de:.1f}",
+                "path": png_path,
+            })
+            summaries.append({
+                "scheme": sid,
+                "label": meta["label"],
+                "blocks": int(model.total_blocks),
+                "kinds": int(kinds),
+                "mean_delta_e": q.get("mean_delta_e", 0.0),
+                "p95_delta_e": q.get("p95_delta_e", 0.0),
+            })
+
+        info = core_compare.write_comparison_grid(cells, out_path, cols=2, cell_size=cell_px)
+    finally:
+        try:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        except Exception:
+            pass
+
+    return {
+        "path": info["path"],
+        "width": info["width"],
+        "height": info["height"],
+        "schemes": summaries,
+    }

@@ -4,7 +4,7 @@
 
 ![Blender 里的小房子体素化后的等距预览](docs/images/house.png)
 
-> 状态：在 **Blender 5.3.0** 实机验收通过，`pytest` **241 项**（原生加速开启 / 纯 numpy 回退双模式）全绿，导出结果在 **MC 26.3 + Fabric + Litematica 0.29.1** 游戏内 Load 成功。
+> 状态：在 **Blender 5.3.0** 实机验收通过，`pytest` **250 项**（原生加速开启 / 纯 numpy 回退双模式）全绿，导出结果在 **MC 26.3 + Fabric + Litematica 0.29.1** 游戏内 Load 成功。
 
 ## 功能一览
 
@@ -14,6 +14,7 @@
 | **导出 .litematic** | Litematica 投影，游戏里按 `M` → Load Schematic 直接用；多 region、带元数据 |
 | **真实方块配色** | 直接读客户端 jar：1288 个 blockstate → 筛出 **369 种**整方块（面板默认可用 345 种），按 CIE Lab ΔE76 最近邻匹配 |
 | **纹理感知匹配** | 平涂的面配平纹理方块、有噪点的面配有噪点的方块，光面上不会突然冒出矿石斑点 |
+| **选色方案** | 经典保真 / 智能聚类保色 / 哑光净面建筑 / 复古 16 色板四种风格一键切换，支持一键渲染 2×2 对比预览图；CLI 给 AI 返回平均色差指标辅助选方案 |
 | **尺寸控制** | 直接给方块尺寸（1 体素 = N 米），或反过来「我要它高 200 格」自动反算倍率 |
 | **世界限高** | 主世界 / 下界 / 末地的高度上限从 jar 的 `dimension_type` 读，超限自动压倍率或拦下并给出改法 |
 | **重力方块保护** | 悬空的沙子 / 沙砾 / 混凝土粉末自动换成近似色，投影摆出去不会塌成一地 |
@@ -49,7 +50,7 @@
 
 除 MC 版本需与客户端 jar 对应外，其余组件均为「该版本或更高即可」。
 
-上表所列组合已通过完整验收（`pytest` 225 项、端到端 19 项、Blender 真机验收）。其他版本组合尚未进行全量测试，使用前建议先以 `examples/05_bugtest.blend` 导出并在游戏内 Load，确认格式与方块映射正常。
+上表所列组合已通过完整验收（`pytest` 250 项、端到端 19 项、Blender 真机验收）。其他版本组合尚未进行全量测试，使用前建议先以 `examples/05_bugtest.blend` 导出并在游戏内 Load，确认格式与方块映射正常。
 
 ### 方式一：装发布包（普通用户）
 
@@ -225,6 +226,34 @@ cost = ΔE76(色差) + 1.0 × |std_方块 − std_目标|
 | T6 五级灰阶 | 每级混入矿石 | 每级一种，无矿石 |
 
 色板没有纹理信息时（兜底 96 色、工具脚本直接传 `colors`）这一项自动关闭，行为与改前完全一致，性能零开销（200³ 实测 16.49s，改前 16.5s）。想手动关掉：`build_voxel_model(..., texture_match=False)`。
+
+### 选色方案（4 种风格 + 对比预览）
+
+面板主区「选色方案」下拉框提供四种配色方案。切换下拉会自动填好推荐的**方块种类上限、噪声、同色合并阈值**，之后仍可手动覆盖。点旁边的**「对比预览（4 方案）」**按钮，会用当前模型把 4 个方案各建一遍、渲染成一张带参数标签的 2×2 对比 PNG 并自动打开，不用盲选。
+
+![四种选色方案对比预览](docs/images/color_schemes.png)
+
+| 方案 | id | 怎么选色 | 最适合 |
+|---|---|---|---|
+| **经典保真**（默认） | `classic` | 维持精确 ΔE76 唯一色匹配，与旧版逐位一致；可调 `同色合并阈值 ΔE` 把相近色先吸平去花点 | 原图配色已经很准的模型、建筑涂装 |
+| **智能聚类保色** | `cluster` | 在 Lab 空间做确定性 K-means 聚类（簇数取方块种类上限），按色彩距离归簇而不是按出现频率砍色 | AI 生成模型、手办、角色——**眼睛/logo 等小面积强调色不会被肉色或灰墙吞掉** |
+| **哑光净面建筑** | `matte_building` | 候选池偏向混凝土/非釉面陶瓦等低纹理方块（纹理权重 ×2），默认先把 Lab 网格里 ΔE≈6 以内的相近色合并 | 现代建筑外墙、室内墙面、几何体块，墙面干净少杂点 |
+| **复古 16 色板** | `retro16` | 颜色吸附到 PICO-8 风格 16 个固定像素锚点色，每个锚点固定映射到色板里最接近的一种方块（关纹理惩罚） | 像素风雕塑、复古游戏感造型；方块种类天然 ≤16，Litematica 秒加载 |
+
+共同规则：**白名单永远优先**（用户填了「只用这些方块」时不会套用哑光净面的候选池过滤），禁用方块、纹理匹配（除复古 16）、重力保护和 `max_kinds` 最终收口照常生效；所有归并都是确定性的，同样输入每次导出结果一致。Python 直接调用：`build_voxel_model(..., color_scheme="cluster", max_kinds=16, merge_de=...)`。
+
+给 AI 的 CLI 也全套支持（细节见 `AGENTS.md`）：
+
+```bash
+# 查方案说明与默认参数
+blender -b --python tools/cli_export.py -- --list-schemes
+
+# 用聚类保色导出；若 AI 拿不准，加 --compare-schemes 一次拿到 4 方案对比图和各方案色差
+blender -b --python tools/cli_export.py -- --input model.glb --cells 80 \
+    --color-scheme cluster --compare-schemes
+```
+
+导出 JSON 新增 `color_scheme`（含 `mean_delta_e`、`p95_delta_e`：按体素加权、按每个原始颜色到最终方块色计算的 ΔE76 均值与 95% 分位）和 `comparison_preview`（4 个方案各自的种类数与色差统计）。`p95_delta_e > 25` 时 `warnings` 会自动提示换方案或放宽种类上限，方便 AI 自动重试。
 
 ### 重力方块支撑
 
@@ -433,7 +462,7 @@ house_x4of4.litematic
 不装 Blender 就能跑：
 
 ```bash
-python -m pytest -q          # 225 项，全绿
+python -m pytest -q          # 250 项，全绿
 python tools/verify.py       # 端到端 19 项检查，产物写到 dist/
 ```
 
@@ -589,6 +618,8 @@ core/                    除 mesh_data.py 外不 import bpy，可脱离 Blender 
   pack.py                资源包解析 → 方块平均色 + 纹理标准差
   color.py               sRGB → Lab(D65)、ΔE76
   palette.py             32³ Lab LUT（纹理 4 档各一张）+ 白名单/禁用 + 纹理感知匹配
+  schemes.py             4 个选色方案：定义、哑光候选池、同色合并、确定性聚类、16 锚点色板
+  compare.py             多方案对比预览拼图（纯 numpy 点阵字标签 + PNG 写出）
   nbt.py                 NBT 读写（大端、modified UTF-8、gzip）
   litematic.py           ★ 导出 / 读回（读回只为回归对拍，面板不再提供导入）
   build.py               网格 → VoxelModel 流水线（含内存守卫）
@@ -603,7 +634,7 @@ ui/                      面板、操作符、属性
   preview_render.py      等距预览图（Workbench 渲染，唯一在 ui 里碰渲染的）
 data/fallback_palette.json
 examples/                5 个示例场景
-tests/                   241 项（原生开启 / MC_VOXEL_DISABLE_NATIVE=1 双模式全绿）
+tests/                   250 项（原生开启 / MC_VOXEL_DISABLE_NATIVE=1 双模式全绿）
 docs/images/             README 用的图
 tools/
   _paths.py              工具脚本共用的路径解析（自动找 jar / schematics，别写死本机路径）
@@ -681,7 +712,7 @@ tools/
 
 ## 验证状态
 
-- `pytest` 225 项全绿（含 9 项 golden 回归、13 项资源包解析、10 项重力规则、8 项禁用方块、33 项限高与倍率换算、9 项白名单框增删与 jar 自动查找、11 项纹理感知匹配、11 项分块导出、3 项噪声、1 项方块种类上限、11 项黑名单/工作方块/会变形）
+- `pytest` 250 项全绿（含 9 项 golden 回归、13 项资源包解析、10 项重力规则、8 项禁用方块、33 项限高与倍率换算、9 项白名单框增删与 jar 自动查找、11 项纹理感知匹配、11 项分块导出、3 项噪声、1 项方块种类上限、11 项黑名单/工作方块/会变形）
 - `tools/verify.py` 19 项端到端
 - Blender 5.3.0 真机验收（`tools/blender_m1.py`：含禁用/白名单生效且不留空洞、预设、单位换算、限高拦截、倍率反算、等距预览图、平滑两开关、搜索添加/清空/回读明细、jar 自动查找）
 - 真样本双向对拍：读得进去，重编码逐位相同

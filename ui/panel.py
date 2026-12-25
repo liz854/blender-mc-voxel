@@ -45,6 +45,19 @@ class MCVOXEL_PT_panel(bpy.types.Panel):
             op = row.operator("mc_voxel.preset", text=label)
             op.preset = key
 
+        # ---- 2.5 选色方案：人和 AI 都能一眼选配色风格，可先看 4 方案对比 ----
+        box = layout.box()
+        box.label(text="选色方案", icon="COLOR")
+        box.prop(props, "color_scheme", text="")
+        from ..core import schemes as core_schemes
+
+        sid = props.color_scheme if props.color_scheme in core_schemes.SCHEMES else "classic"
+        box.label(text=core_schemes.SCHEMES[sid].get("short", ""), icon="BLANK1")
+        row = box.row(align=True)
+        row.operator("mc_voxel.compare_schemes", icon="RENDER_STILL", text="对比预览（4 方案）")
+        if props.scheme_compare_path:
+            row.operator("mc_voxel.open_scheme_compare", icon="IMAGE_DATA", text="看对比图")
+
         # ---- 3. 方块尺寸（唯一必须理解的参数） ----
         box.prop(props, "block_size")
         if props.block_size >= 0.9:
@@ -98,7 +111,8 @@ class MCVOXEL_PT_advanced(bpy.types.Panel):
         col.prop(props, "light_blocks")
         col.prop(props, "max_kinds")
         col.prop(props, "noise")
-        col.label(text="噪声：同色墙面混入次近方块，0 就是每次结果都一样", icon="BLANK1")
+        col.prop(props, "merge_de")
+        col.label(text="噪声：同色墙面混入次近方块；合并阈值：吸平相近色去花点", icon="BLANK1")
 
         # ---- 世界与限高 ----
         box = layout.box()
@@ -213,6 +227,7 @@ class MCVOXEL_MT_menu(bpy.types.Menu):
         layout.operator("mc_voxel.voxelize", icon="MOD_BUILD")
         layout.operator("mc_voxel.preview", icon="RESTRICT_VIEW_OFF")
         layout.operator("mc_voxel.render_preview", icon="RENDER_STILL")
+        layout.operator("mc_voxel.compare_schemes", icon="IMAGE_DATA")
         layout.separator()
         layout.operator("mc_voxel.export", icon="FILE_TICK")
         layout.operator("mc_voxel.export_all", icon="FILE_FOLDER")
@@ -239,6 +254,7 @@ class MCVOXEL_MT_view3d_menu(bpy.types.Menu):
         layout.operator("mc_voxel.voxelize", icon="MOD_BUILD")
         layout.operator("mc_voxel.preview", icon="RESTRICT_VIEW_OFF")
         layout.operator("mc_voxel.render_preview", icon="RENDER_STILL")
+        layout.operator("mc_voxel.compare_schemes", icon="IMAGE_DATA")
         layout.separator()
         layout.operator("mc_voxel.export", icon="FILE_TICK")
         layout.operator("mc_voxel.export_all", icon="FILE_FOLDER")

@@ -6,8 +6,10 @@ import numpy as np
 
 from .fill import fill_interior, fill_interior_2d, flood_colors, neighborhood_std
 from .gravity import enforce_gravity_support, is_gravity_block
+from .color import delta_e76, srgb_to_lab
 from .ir import BlockState, VoxelModel
 from .palette import TEXTURE_BIN_CENTERS, TEXTURE_BIN_EDGES
+from . import schemes as core_schemes
 from .voxelize import voxelize_surface
 from .yzx import mask_to_flat
 
@@ -192,6 +194,9 @@ def build_voxel_model(
     noise: int = 0,
     max_kinds: int = 0,
     max_voxels: int = 64_000_000,
+    color_scheme: str = "classic",
+    merge_de: float = None,
+    filter_scheme_pool: bool = True,
 ) -> VoxelModel:
     """网格 -> VoxelModel。
 
@@ -216,7 +221,13 @@ def build_voxel_model(
                   真正占用的投影区域"，不会凭空填满整面。封盖层会保留在
                   结果里，因此相邻两段在切面处重叠一层（摆放时叠加无害）。
     max_voxels : 网格体积上限（默认 6400 万格 ≈ 400³），超了直接报错而不是 OOM
+    color_scheme : 选色方案（classic / cluster / matte_building / retro16，见 core.schemes）。
+                  classic 且 merge_de=0 时与原版逐位一致。
+    merge_de : 同色合并阈值 ΔE。None 用方案默认值（classic 为 0，哑光净面为 6）。
+    filter_scheme_pool : True 时方案可进一步筛选候选方块池（哑光净面方案用）；
+                  用户给了白名单时应传 False，避免方案的池子盖过用户指定方块。
     """
+    scheme_id = core_schemes.normalize_scheme(color_scheme)
     verts = np.asarray(verts, dtype=np.float64)
     if origin is None or size is None:
         auto_origin, auto_size = grid_from_bounds(verts, block_size)
@@ -252,6 +263,8 @@ def build_voxel_model(
 
     flat = mask_to_flat(final)
     model = VoxelModel(size)
+    model._color_scheme = scheme_id
+    model._color_quality = {"mean_delta_e": 0.0, "p95_delta_e": 0.0}
     hit = np.nonzero(flat)[0]
     if hit.size == 0:
         return model
@@ -273,51 +286,93 @@ def build_voxel_model(
     uniq_keys, inverse = np.unique(pack_rgb_keys(vox_u8), return_inverse=True)
     uniq_rgb = unpack_rgb_keys(uniq_keys).astype(np.float64)
 
+    # 候选池筛选（哑光净面）+ 颜色归并分组（阈值合并 / 聚类 / 固定锚点）。
+    # classic 且 merge_de=0 时 group_inverse 就等于 inverse、group_rgb 就等于 uniq_rgb。
+    match_palette = (
+        core_schemes.apply_scheme_palette(palette, scheme_id) if filter_scheme_pool else palette
+    )
+    group_plan = core_schemes.plan_color_groups(
+        uniq_rgb, inverse, scheme_id, merge_de=merge_de, max_kinds=max_kinds
+    )
+    group_of_color_arr = group_plan["group_of_color"]
+    group_rgb = group_plan["group_rgb"]
+    n_groups = group_plan["group_count"]
+    group_inverse = (
+        group_plan["group_of_color"][inverse] if not group_plan["is_identity"] else inverse
+    )
+
     # 匹配走精确 ΔE 而不是 32³ LUT：唯一色通常只有几十到几百个，
     # 精确算一遍是毫秒级，却完全消除了 LUT 把查询色吸附到格子中心
     # 带来的选色偏差（两个同色方块在 LUT 里可能投给第三个方块）。
     bin_centers = None
-    if texture_match and getattr(palette, "has_texture_info", False):
+    if texture_match and group_plan["use_texture"] and getattr(match_palette, "has_texture_info", False):
         vox_std = neighborhood_std(xs, ys, zs, rgb, size)
-        target_std = texture_targets_by_color(uniq_keys, inverse, vox_std)
+        target_std = texture_targets_by_color(np.arange(n_groups), group_inverse, vox_std)
         bins = np.searchsorted(np.asarray(TEXTURE_BIN_EDGES), target_std, side="right")
         bin_centers = np.asarray(TEXTURE_BIN_CENTERS, dtype=np.float64)[bins]
 
     use_noise = (
-        noise > 0 and len(uniq_keys) and len(palette.names) > 1
-        and hasattr(palette, "nearest_topk")
+        noise > 0 and n_groups > 0 and len(match_palette.names) > 1
+        and hasattr(match_palette, "nearest_topk")
     )
     if not use_noise:
-        matched = palette.nearest_batch(uniq_rgb, stds=bin_centers, exact=True)
+        matched = match_palette.nearest_batch(group_rgb, stds=bin_centers, exact=True)
 
     if use_noise:
         # 噪声：同色区域里按比例换成绩次优的方块，打散大面墙的单调感。
         # 用体素坐标哈希而不是随机数，保证同一模型每次导出一致。
         # 注意：此分支只用 top[0]/top[1]，不再额外跑一遍 nearest_batch。
-        top = palette.nearest_topk(uniq_rgb, stds=bin_centers, k=2)
+        top = match_palette.nearest_topk(group_rgb, stds=bin_centers, k=2)
         h = (
             (np.asarray(xs, dtype=np.int64) * 73856093)
             ^ (np.asarray(ys, dtype=np.int64) * 19349663)
             ^ (np.asarray(zs, dtype=np.int64) * 83492791)
         ) % 100
         use_alt = h < int(noise)
-        chosen = np.where(use_alt, top[1][inverse], top[0][inverse])
+        chosen = np.where(use_alt, top[1][group_inverse], top[0][group_inverse])
         uniq_block, inv_block = np.unique(chosen, return_inverse=True)
         state_of = np.empty(len(uniq_block), dtype=np.int64)
         for i, bi in enumerate(uniq_block):
-            state_of[i] = model.add_state(BlockState(palette.names[int(bi)]))
+            state_of[i] = model.add_state(BlockState(match_palette.names[int(bi)]))
         out = state_of[inv_block]
     else:
-        # 每个唯一色一个调色板下标，再靠 inverse 一次散射到全部体素。
+        # 每个颜色组一个调色板下标，再靠 group_inverse 一次散射到全部体素。
         state_index = {}
-        per_color = np.empty(len(uniq_keys), dtype=np.int64)
+        per_color = np.empty(n_groups, dtype=np.int64)
         for i, name in enumerate(matched):
             idx = state_index.get(name)
             if idx is None:
                 idx = model.add_state(BlockState(name))
                 state_index[name] = idx
             per_color[i] = idx
-        out = per_color[inverse]
+        out = per_color[group_inverse]
+
+    # 选色质量指标：按体素数加权的平均色差与 95% 分位色差。
+    # 关键：按「每个原始唯一色 -> 它最终分到的方块色」算（而不是组代表色到方块色），
+    # 这样 retro16 / cluster / merge_de 把原始色偏移到锚点或簇中心的那段损失也如实计入。
+    uniq_lab = srgb_to_lab(uniq_rgb)
+    color_weights = np.bincount(inverse, minlength=len(uniq_keys)).astype(np.float64)
+    if use_noise:
+        lab0 = match_palette.labs[top[0]][group_of_color_arr]
+        lab1 = match_palette.labs[top[1]][group_of_color_arr]
+        de0 = delta_e76(uniq_lab, lab0)
+        de1 = delta_e76(uniq_lab, lab1)
+        p_alt = min(1.0, max(0.0, float(noise) / 100.0))
+        de_color = (1.0 - p_alt) * de0 + p_alt * de1
+    else:
+        lab_of_name = {nm: match_palette.labs[i] for i, nm in enumerate(match_palette.names)}
+        group_block_lab = np.asarray([lab_of_name[nm] for nm in matched], dtype=np.float64)
+        de_color = delta_e76(uniq_lab, group_block_lab[group_of_color_arr])
+    total_w = max(float(color_weights.sum()), 1.0)
+    mean_de = float(np.sum(de_color * color_weights) / total_w)
+    order_de = np.argsort(de_color, kind="stable")
+    cum_w = np.cumsum(color_weights[order_de])
+    cut = int(np.searchsorted(cum_w, 0.95 * total_w))
+    p95_de = float(de_color[order_de[min(cut, len(order_de) - 1)]]) if len(order_de) else 0.0
+    model._color_quality = {
+        "mean_delta_e": round(mean_de, 3),
+        "p95_delta_e": round(p95_de, 3),
+    }
 
     model.blocks[hit] = out
 

@@ -5,6 +5,26 @@ from __future__ import annotations
 import bpy
 
 from ..core.mcver import DEFAULT_RELEASE, KNOWN_DATA_VERSIONS
+from ..core import schemes as core_schemes
+
+
+def _scheme_items():
+    return [
+        (
+            s["id"],
+            s["label"],
+            f"{s['summary']}。适合：{s['best_for']}",
+        )
+        for s in core_schemes.SCHEMES.values()
+    ]
+
+
+def _on_color_scheme_change(self, context):
+    """切换下拉框时把推荐参数写回面板（用户之后仍可手动改滑条）。"""
+    d = core_schemes.scheme_defaults(self.color_scheme)
+    self.max_kinds = int(d["max_kinds"])
+    self.noise = int(d["noise"])
+    self.merge_de = float(d["merge_de"])
 
 
 def _release_items():
@@ -197,6 +217,30 @@ class MCVoxelProps(bpy.types.PropertyGroup):
         min=0,
         max=100,
         subtype="PERCENTAGE",
+    )
+    color_scheme: bpy.props.EnumProperty(
+        name="选色方案",
+        description="选颜色匹配的整体风格。切换会自动填推荐的方块种类上限、噪声和同色合并阈值",
+        items=_scheme_items(),
+        default="classic",
+        update=_on_color_scheme_change,
+    )
+    merge_de: bpy.props.FloatProperty(
+        name="同色合并阈值 ΔE",
+        description=(
+            "色差小于这个值的相近颜色先合并成同一组再选方块，能去掉墙面颜色边界的花点。"
+            "0 = 不合并（默认经典保真值）"
+        ),
+        default=0.0,
+        min=0.0,
+        max=40.0,
+        precision=1,
+    )
+    scheme_compare_path: bpy.props.StringProperty(
+        name="上次对比预览图",
+        description="最近一次方案对比预览图的路径（供「看对比图」按钮打开）",
+        default="",
+        subtype="FILE_PATH",
     )
 
 

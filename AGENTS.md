@@ -74,8 +74,10 @@ blender -b --python tools/cli_export.py -- --input a.glb --cells 80 --json resul
 | `--cells` | — | **推荐**。按最长边切成 N 格 |
 | `--block-size` | 1.0 | 1 体素 = N 米。与 `--cells` 二选一，`--cells` 优先 |
 | `--solid` | 关 | 实心填充。默认只出外壳 |
-| `--max-kinds` | 24 | 方块种类上限，0 = 不限 |
-| `--noise` | 0 | 0–100，打散同色大面积 |
+| `--color-scheme` | `classic` | 选色方案：`classic`(经典保真) / `cluster`(智能聚类保色) / `matte_building`(哑光净面建筑) / `retro16`(复古 16 色板) |
+| `--merge-de` | 按方案（classic=0, matte=6） | 同色合并阈值 ΔE。把 Lab 网格内相近色先吸平再匹配，0 = 不合并 |
+| `--max-kinds` | 按方案（24 / 16 / 24 / 16） | 方块种类上限，0 = 不限（显式传值优先于方案默认） |
+| `--noise` | 按方案（均 0） | 0–100，打散同色大面积 |
 | `--work-blocks` | 关 | 允许工作方块（熔炉/工作台/红石机械等，默认排除防卡顿） |
 | `--no-light-blocks` | 关 | 排除照明方块（默认允许） |
 | `--object` | 合并全部 | `.blend` 里只导指定物体 |
@@ -86,8 +88,11 @@ blender -b --python tools/cli_export.py -- --input a.glb --cells 80 --json resul
 | `--max-voxels` | 24,000,000 | 单段网格上限，超了自动分块 |
 | `--no-split` | 关 | 禁止分块，超了直接报错 |
 | `--preview` | — | 同时渲染等距预览图（`.png`） |
-| `--check` | — | 只做环境自检 |
+| `--compare-schemes` | 关 | 额外渲染 4 个选色方案的 2×2 对比预览图，并在 JSON 里给出各方案的块数/种类/色差（需单段网格） |
+| `--compare-out` | `<输出名>.schemes.png` | `--compare-schemes` 对比图保存路径 |
+| `--check` | — | 只做环境自检（含 `native_accel` 原生加速状态） |
 | `--list-blocks` | — | 列出当前可用方块（JSON） |
+| `--list-schemes` | — | 列出 4 个选色方案的风格说明、适用场景与默认参数（JSON） |
 
 ### 其他入口
 
@@ -97,6 +102,13 @@ blender -b --python tools/cli_export.py -- --check
 
 # 当前能用的方块清单
 blender -b --python tools/cli_export.py -- --list-blocks
+
+# 选色方案清单（描述 + 默认参数）
+blender -b --python tools/cli_export.py -- --list-schemes
+
+# 一次出 4 个方案的对比图与各方案色差统计，方便替用户挑
+blender -b --python tools/cli_export.py -- --input a.glb --cells 72 \
+    --color-scheme cluster --compare-schemes --json result.json
 ```
 
 ---
@@ -118,6 +130,8 @@ blender -b --python tools/cli_export.py -- --list-blocks
     {"path": "…/a.litematic", "blocks": 8596, "size": [60,44,38], "kinds": 14, "bytes": 558733}
   ],
   "preview": "…/a.png",
+  "color_scheme": {"id": "classic", "label": "经典保真", "max_kinds": 24, "noise": 0, "merge_de": 0.0, "mean_delta_e": 7.1, "p95_delta_e": 14.2},
+  "comparison_preview": null,
   "baked_texture": false,
   "data_version": 5023,
   "palette": {"source": "jar", "total": 345, "candidates": 369, "excluded_work_blocks": 24},
@@ -130,7 +144,15 @@ blender -b --python tools/cli_export.py -- --list-blocks
 - **`blocks`** — 方块总数。这是 Litematica 加载压力的主要来源
 - **`kinds`** — 用了多少种方块。Litematica 按调色板逐项建模型缓存，**种类多比块数多更容易卡**
 - **`parts`** — 大于 1 表示分块了，`outputs` 会有多个文件
-- **`warnings`** — 非致命问题（超限高、没给尺寸按 1 米算等），**要转告用户**
+- **`warnings`** — 非致命问题（超限高、没给尺寸按 1 米算、选色色差偏大等），**要转告用户**
+- **`color_scheme.mean_delta_e` / `p95_delta_e`** — 选色质量指标（原模型颜色到最终匹配方块颜色的加权平均 ΔE76 与 95% 分位 ΔE76，不含噪声/重力微调）。`p95_delta_e > 25` 时脚本会自动往 `warnings` 写建议（换 `cluster` 或调大 `--max-kinds`）。
+- **`comparison_preview`** — 开了 `--compare-schemes` 时给出对比图路径与 4 个方案各自的 `kinds`、`mean_delta_e`、`p95_delta_e` 数组（`comparison_preview.schemes`），可以直接让用户看图挑，或 AI 自己看图挑。
+
+**给 AI 的选色决策建议**：
+1. 拿不准配色风格时先跑一次 `--compare-schemes`（可加 `--preview`），用 Read/看图工具看对比 PNG，结合各方案的 `mean_delta_e` 挑一个。
+2. 模型有大面积近似色 + 少量关键点缀色（角色、手办、带 logo 道具）优先 `--color-scheme cluster`（它按 Lab 色彩距离聚类，不像按频率砍 `max_kinds` 那样把小面积强调色并掉）。
+3. 外墙/现代建筑嫌墙上有花点用 `matte_building`（或 `classic --merge-de 5`）；追求像素块感、极少方块种类秒加载用 `retro16`。
+4. 选定方案后用 `--color-scheme <id>` 正式导出 `.litematic`。方案预览默认各自用招牌 `max_kinds` 出图，显式传 `--max-kinds` 只影响主导出。
 - **`baked_texture`** — 模型原本是贴图，被烘到顶点色了。为 `false` 且模型有贴图时，颜色可能全白
 
 失败：

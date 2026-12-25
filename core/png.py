@@ -215,3 +215,28 @@ def color_stats(rgba, alpha_cut: int = 128):
     mean = px.mean(axis=0)
     std = float(px.std(axis=0).mean())
     return (tuple(int(round(v)) for v in mean), std)
+
+
+def _chunk(tag: bytes, payload: bytes) -> bytes:
+    return (
+        struct.pack(">I", len(payload))
+        + tag
+        + payload
+        + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+    )
+
+
+def encode_rgb(rgb, compresslevel: int = 6) -> bytes:
+    """(H,W,3) uint8 -> 非隔行 8bit RGB PNG 字节（filter 0，纯标准库）。"""
+    arr = np.asarray(rgb, dtype=np.uint8)
+    if arr.ndim != 3 or arr.shape[2] != 3:
+        raise ValueError(f"encode_rgb 需要 (H,W,3) 数组，收到 {arr.shape}")
+    h, w = int(arr.shape[0]), int(arr.shape[1])
+    if h <= 0 or w <= 0:
+        raise ValueError("PNG 宽高必须为正")
+    raw = np.empty((h, w * 3 + 1), dtype=np.uint8)
+    raw[:, 0] = 0
+    raw[:, 1:] = arr.reshape(h, w * 3)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    idat = zlib.compress(raw.tobytes(), int(compresslevel))
+    return SIG + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")

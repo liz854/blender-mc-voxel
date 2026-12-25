@@ -47,6 +47,7 @@ def _import_core():
         from bl_ext.user_default.mc_voxel_export.core import litematic as core_litematic
         from bl_ext.user_default.mc_voxel_export.core import mcver
         from bl_ext.user_default.mc_voxel_export.core import mesh_data
+        from bl_ext.user_default.mc_voxel_export.core import schemes as core_schemes
         from bl_ext.user_default.mc_voxel_export.core import tiles as core_tiles
         from bl_ext.user_default.mc_voxel_export.core.pack import (
             LIGHT_BLOCKS,
@@ -72,6 +73,7 @@ def _import_core():
         "pack": {"LIGHT_BLOCKS": LIGHT_BLOCKS, "WORKSTATION_BLOCKS": WORKSTATION_BLOCKS,
                  "load_cached_stats": load_cached_stats},
         "palette": {"BlockPalette": BlockPalette, "load_fallback_palette": load_fallback_palette},
+        "schemes": core_schemes,
     }
 
 
@@ -96,10 +98,15 @@ def parse_args():
 
     shape = p.add_argument_group("形状与配色")
     shape.add_argument("--solid", action="store_true", help="实心填充（默认只出外壳）")
-    shape.add_argument("--max-kinds", type=int, default=24,
-                       help="方块种类上限，0=不限（默认 24）")
-    shape.add_argument("--noise", type=int, default=0,
-                       help="噪声 0-100，打散同色大面积（默认 0）")
+    shape.add_argument("--color-scheme", default="classic",
+                       help="选色方案：classic(经典保真) / cluster(智能聚类保色) / "
+                            "matte_building(哑光净面建筑) / retro16(复古16色板)。用 --list-schemes 查看说明")
+    shape.add_argument("--merge-de", type=float, default=None,
+                       help="同色合并阈值 ΔE（相近颜色先合并再选方块，0=不合并；默认按方案给）")
+    shape.add_argument("--max-kinds", type=int, default=None,
+                       help="方块种类上限，0=不限（默认按选色方案给，classic 为 24）")
+    shape.add_argument("--noise", type=int, default=None,
+                       help="噪声 0-100，打散同色大面积（默认按选色方案给，均为 0）")
     shape.add_argument("--work-blocks", action="store_true",
                        help="允许工作方块（熔炉/工作台/红石机械等，默认不允许，防卡顿）")
     shape.add_argument("--no-light-blocks", action="store_true",
@@ -124,10 +131,14 @@ def parse_args():
     out = p.add_argument_group("附带产物")
     out.add_argument("--preview", help="同时渲染等距预览图到这个 .png")
     out.add_argument("--preview-size", type=int, default=900)
+    out.add_argument("--compare-schemes", action="store_true",
+                     help="额外渲染 4 个选色方案的 2×2 对比预览图（含各方案方块数/色差统计）")
+    out.add_argument("--compare-out", help="方案对比预览图保存路径 .png（默认 <输出名>.schemes.png）")
 
     util = p.add_argument_group("工具")
     util.add_argument("--check", action="store_true", help="只做环境自检")
     util.add_argument("--list-blocks", action="store_true", help="列出可用方块")
+    util.add_argument("--list-schemes", action="store_true", help="列出所有选色方案及默认参数（JSON）")
 
     return p.parse_args(argv)
 
@@ -404,6 +415,24 @@ def export(mods, args):
     core_litematic = mods["litematic"]
     core_tiles = mods["tiles"]
 
+    schemes_mod = mods["schemes"]
+    opts = schemes_mod.resolve_scheme_options(
+        getattr(args, "color_scheme", "classic"),
+        max_kinds=getattr(args, "max_kinds", None),
+        noise=getattr(args, "noise", None),
+        merge_de=getattr(args, "merge_de", None),
+    )
+    if opts["max_kinds"] < 0:
+        raise ValueError("--max-kinds 不能为负数")
+    if opts["noise"] < 0 or opts["noise"] > 100:
+        raise ValueError("--noise 必须在 0..100 之间")
+    if opts["merge_de"] < 0:
+        raise ValueError("--merge-de 不能为负数")
+    eff_max_kinds, eff_noise, eff_merge_de = (
+        opts["max_kinds"], opts["noise"], opts["merge_de"]
+    )
+    scheme_label = schemes_mod.SCHEMES[opts["color_scheme"]]["label"]
+
     warnings = []
     src = os.path.abspath(args.input)
     if not os.path.exists(src):
@@ -487,6 +516,7 @@ def export(mods, args):
             "bytes": os.path.getsize(path),
         })
 
+    built_models = []
     if parts > 1:
         print(f"[cli] 网格 {'×'.join(map(str, size))} 超过单段上限，按 {'XYZ'[axis]} 轴切 {parts} 段")
         segments = core_tiles.plan_segments(size, origin, block_size, axis, parts)
@@ -502,10 +532,13 @@ def export(mods, args):
                 no_floating_gravity=True,
                 origin=seg_origin, size=seg_size,
                 seal_axis=axis, seal_lo=i > 0, seal_hi=i < len(segments) - 1,
-                noise=max(0, min(100, args.noise)),
-                max_kinds=max(0, args.max_kinds),
+                noise=eff_noise,
+                max_kinds=eff_max_kinds,
+                color_scheme=opts["color_scheme"],
+                merge_de=eff_merge_de,
                 max_voxels=int(args.max_voxels),
             )
+            built_models.append(model)
             total_blocks += model.total_blocks
             emit(stem + core_tiles.part_suffix(axis, i, parts) + (ext or ""), model)
     else:
@@ -514,10 +547,13 @@ def export(mods, args):
             block_size=block_size, palette=palette,
             solid=args.solid,
             no_floating_gravity=True,
-            noise=max(0, min(100, args.noise)),
-            max_kinds=max(0, args.max_kinds),
+            noise=eff_noise,
+            max_kinds=eff_max_kinds,
+            color_scheme=opts["color_scheme"],
+            merge_de=eff_merge_de,
             max_voxels=int(args.max_voxels),
         )
+        built_models.append(model)
         total_blocks = model.total_blocks
         emit(out, model)
         size = model.size
@@ -536,6 +572,55 @@ def export(mods, args):
             warnings.append(f"预览图失败：{exc}")
             preview = None
 
+    w_sum = float(sum(max(1, m.total_blocks) for m in built_models))
+    mean_de = sum(
+        float(getattr(m, "_color_quality", {}).get("mean_delta_e", 0.0)) * max(1, m.total_blocks)
+        for m in built_models
+    ) / w_sum
+    p95_de = max(
+        float(getattr(m, "_color_quality", {}).get("p95_delta_e", 0.0)) for m in built_models
+    )
+    quality = {"mean_delta_e": round(mean_de, 3), "p95_delta_e": round(p95_de, 3)}
+    if p95_de > 25.0 and len(palette.names) > 8:
+        warnings.append(
+            f"选色色差偏大（P95 ΔE={p95_de:.1f}）：可尝试 --color-scheme cluster "
+            "或调大 --max-kinds 后再导出"
+        )
+
+    comparison = None
+    if getattr(args, "compare_schemes", False):
+        if parts > 1:
+            warnings.append(
+                f"对比预览需单段网格（当前切了 {parts} 段）：请调大 --block-size 或减小 --cells 后再用 --compare-schemes"
+            )
+        else:
+            try:
+                from bl_ext.user_default.mc_voxel_export.ui.preview_render import render_scheme_compare
+
+                cmp_path = (args.compare_out or "").strip()
+                if cmp_path:
+                    cmp_path = os.path.abspath(cmp_path)
+                    if not cmp_path.lower().endswith(".png"):
+                        cmp_path += ".png"
+                else:
+                    stem_src = os.path.splitext(preview)[0] if preview else os.path.splitext(out)[0]
+                    cmp_path = stem_src + ".schemes.png"
+                cmp_info = render_scheme_compare(
+                    verts, tris, colors,
+                    block_size=block_size, palette=palette,
+                    out_path=cmp_path,
+                    cell_size=max(256, min(int(args.preview_size) // 2, 800)),
+                    solid=args.solid,
+                    no_floating_gravity=True,
+                    filter_scheme_pool=True,
+                    max_voxels=int(args.max_voxels),
+                )
+                comparison = cmp_info
+                print(f"[cli] 四方案对比预览 -> {cmp_info['path']}")
+            except Exception as exc:
+                warnings.append(f"方案对比预览失败：{exc}")
+                comparison = {"error": str(exc)}
+
     return {
         "ok": True,
         "input": src,
@@ -544,8 +629,17 @@ def export(mods, args):
         "parts": parts,
         "blocks": total_blocks,
         "kinds": len(kinds),
+        "color_scheme": {
+            "id": opts["color_scheme"],
+            "label": scheme_label,
+            "max_kinds": eff_max_kinds,
+            "noise": eff_noise,
+            "merge_de": eff_merge_de,
+            **quality,
+        },
         "outputs": outputs,
         "preview": preview,
+        "comparison_preview": comparison,
         "baked_texture": baked,
         "data_version": data_version,
         "palette": pal_info,
@@ -557,15 +651,22 @@ def main():
     args = parse_args()
     result = {}
     try:
-        mods = _import_core()
-        if args.check:
-            result = do_check(mods)
-        elif args.list_blocks:
-            result = do_list_blocks(mods, args)
-        elif not args.input:
-            result = {"ok": False, "error": "需要 --input，或用 --check / --list-blocks"}
+        if args.list_schemes and not args.check:
+            if REPO not in sys.path:
+                sys.path.insert(0, REPO)
+            from core import schemes as _core_schemes
+
+            result = {"ok": True, "schemes": _core_schemes.list_schemes()}
         else:
-            result = export(mods, args)
+            mods = _import_core()
+            if args.check:
+                result = do_check(mods)
+            elif args.list_blocks:
+                result = do_list_blocks(mods, args)
+            elif not args.input:
+                result = {"ok": False, "error": "需要 --input，或用 --check / --list-blocks / --list-schemes"}
+            else:
+                result = export(mods, args)
     except SystemExit:
         raise
     except Exception as exc:
